@@ -385,6 +385,204 @@ def normalize_product_type(product_name: str, product_type_raw: str = "") -> str
     return "其他"
 
 
+RISK_LEVEL_ORDER = (
+    "R1(低风险)",
+    "R2(中低风险)",
+    "R3(中风险)",
+    "R4(中高风险)",
+    "R5(高风险)",
+    "未披露",
+)
+
+
+def parse_explicit_risk_level(text: str, allow_bare_words: bool = False) -> str:
+    """
+    从明确的风险评级字段或带锚点的文本中解析标准 R1-R5 风险级别。
+    严格带词边界校验，避免产品编号（如 JR1901 / SRYR39 / ARFR2507）误触发。
+    """
+    if not text:
+        return ""
+    s = clean_keep_spaces(text)
+    if not s or s in ("-", "--", "/", "无", "不适用", "未披露"):
+        return ""
+    u = s.upper()
+
+    # 1. 明确的 R1-R5 / PR1-PR5 / SR1-SR5（严防字母数字编码粘连）
+    m = re.search(r"(?<![A-Za-z0-9])(?:PR|SR|P|R)\s*([1-5])(?![A-Za-z0-9])", u)
+    if m:
+        return RISK_LEVEL_ORDER[int(m.group(1)) - 1]
+
+    # 2. 中文/罗马数字风险级别（必须处于专门风险字段，或含“风险/评级/等级”锚点）
+    if allow_bare_words or any(k in s for k in ("风险", "评级", "等级")):
+        # 先匹配复合词（中低/较低/中高/较高），再匹配单字（低/中/高）
+        if any(k in s for k in ("中低风险", "较低风险", "中等偏低", "稳健型", "二级", "2级", "Ⅱ级", "II级")) or (
+            allow_bare_words and s in ("中低", "较低", "稳健", "2", "II", "Ⅱ")
+        ):
+            return "R2(中低风险)"
+        if any(k in s for k in ("中高风险", "较高风险", "中等偏高", "进取型", "四级", "4级", "Ⅳ级", "IV级")) or (
+            allow_bare_words and s in ("中高", "较高", "进取", "4", "IV", "Ⅳ")
+        ):
+            return "R4(中高风险)"
+        if any(k in s for k in ("极低风险", "低风险", "基本无风险", "谨慎型", "保守型", "一级", "1级", "Ⅰ级", "I级")) or (
+            allow_bare_words and s in ("极低", "低", "谨慎", "保守", "1", "I", "Ⅰ")
+        ):
+            return "R1(低风险)"
+        if any(k in s for k in ("中风险", "中等风险", "平衡型", "三级", "3级", "Ⅲ级", "III级")) or (
+            allow_bare_words and s in ("中", "中等", "平衡", "3", "III", "Ⅲ")
+        ):
+            return "R3(中风险)"
+        if any(k in s for k in ("高风险", "激进型", "五级", "5级", "Ⅴ级", "V级")) or (
+            allow_bare_words and s in ("高", "激进", "5", "V", "Ⅴ")
+        ):
+            return "R5(高风险)"
+
+    # 3. 兼容产品类型原始列中直接写“低风险/稳健型”等完整短标签
+    if s in ("低风险", "极低风险", "谨慎型", "保守型"):
+        return "R1(低风险)"
+    if s in ("中低风险", "较低风险", "稳健型"):
+        return "R2(中低风险)"
+    if s in ("中风险", "中等风险", "平衡型"):
+        return "R3(中风险)"
+    if s in ("中高风险", "较高风险", "进取型"):
+        return "R4(中高风险)"
+    if s in ("高风险", "激进型"):
+        return "R5(高风险)"
+    return ""
+
+
+def normalize_risk_level(
+    risk_raw: str = "",
+    product_type: str = "",
+    product_type_raw: str = "",
+    product_name: str = "",
+    institution_type: str = "",
+    fund_source: str = "",
+) -> str:
+    """
+    依据银行/理财子/券商通行的 R1-R5 风险等级体系归类产品风险级别：
+      1) 优先采纳公告明确披露的风险评级（表格风险列 / 合同主要条款 / 正文风险评级字段）；
+      2) 若公告未直接标注 R1-R5，按金融产品法定属性与合规分类规则推导（存款/国债/货基/现金管理类/保本 -> R1，
+         固收类银行理财/非保本固收资管/浮动收益凭证 -> R2，混合/FOF/信托/私募 -> R3，权益/股票 -> R4，衍生品 -> R5）；
+      3) 信息严重缺失无法判断时返回“未披露”。
+    """
+    # 1. 显式风险评级字段优先
+    explicit = parse_explicit_risk_level(risk_raw, allow_bare_words=True)
+    if explicit:
+        return explicit
+
+    # 2. 产品类型原值中携带的显式风险评级（如 "固定收益类R2"、"PR1"、"中低风险浮动收益型"）
+    explicit = parse_explicit_risk_level(product_type_raw, allow_bare_words=False)
+    if explicit:
+        return explicit
+
+    # 3. 产品名称中括号标注的 R1-R5 或含“风险”显式评级
+    if product_name:
+        m_pn = re.search(r"[（(\[【]\s*(?:PR|SR|R)\s*([1-5])\s*[）)\]】]", str(product_name).upper())
+        if m_pn:
+            return RISK_LEVEL_ORDER[int(m_pn.group(1)) - 1]
+        if "风险" in product_name:
+            explicit = parse_explicit_risk_level(product_name, allow_bare_words=False)
+            if explicit:
+                return explicit
+
+    pt = (product_type or "").strip()
+    raw = (product_type_raw or "").strip()
+    name = (product_name or "").strip()
+    comb = f"{name} {raw}"
+
+    is_non_guar = "非保本" in comb
+    is_guar = (not is_non_guar) and any(
+        k in comb for k in ("保本", "本金保障", "按约定还本付息", "固定利率")
+    )
+    has_explicit_guar_in_name = any(k in name for k in ("保本", "本金保障"))
+
+    # 4. 银行存款类、国债/逆回购、货币基金 -> R1(低风险)
+    if pt in ("大额存单", "定期存款", "通知存款", "协定存款", "国债逆回购", "货币基金"):
+        return "R1(低风险)"
+    if pt == "结构性存款":
+        # 结构性存款受存款保险保障本金，仅在明确标注非保本且产品名不含“保本”时归为 R2
+        return "R2(中低风险)" if (is_non_guar and not has_explicit_guar_in_name) else "R1(低风险)"
+    if pt == "其他存款":
+        # 剔除理财子发行的“同业存单及存款增强/固收类理财产品”（非保本净值型 -> R2）
+        if is_non_guar or any(k in comb for k in ("同业存单及存款", "理财产品", "固收类", "固定收益类")):
+            return "R2(中低风险)"
+        return "R1(低风险)"
+    if any(
+        k in comb
+        for k in (
+            "定期存单", "可转让存单", "单位定期", "七天通知", "7天通知",
+            "国债", "GC001", "R-001", "质押式报价回购", "报价回购", "债券通用回购",
+        )
+    ):
+        return "R1(低风险)"
+
+    # 5. 银行/理财子现金管理类理财（排除纯债/中短债/进取系列及信托计划）-> R1(低风险)
+    is_bond = any(k in comb for k in ("中短债", "短债", "纯债", "债券型", "债基"))
+    is_progressive_series = "进取" in name
+    if (
+        pt != "信托产品"
+        and not is_bond
+        and not is_progressive_series
+        and any(
+            k in comb
+            for k in (
+                "现金管理类", "现金管理型", "现金管理产品", "零钱宝", "添利宝", "添利快线",
+                "时时付", "天天利", "天添利", "天添金", "天添盈", "乐享天天", "安享天添",
+                "天天增利", "朝朝宝", "日日鑫", "日日盈", "日日享", "活期宝", "活期理财",
+                "稳添利日盈", "活钱", "T+0", "t+0",
+            )
+        )
+    ):
+        return "R1(低风险)"
+
+    # 6. 明确保本/本金保障型产品 -> R1(低风险)
+    if is_guar:
+        return "R1(低风险)"
+
+    # 7. 衍生品类 -> R5；权益/股票类 -> R4
+    if any(k in comb for k in ("衍生品类", "商品及金融衍生品")):
+        return "R5(高风险)"
+    if any(k in comb for k in ("权益类", "股票型", "偏股", "股票基金")):
+        return "R4(中高风险)"
+
+    # 8. 信托产品 / 混合类 / FOF / 多资产 / 私募基金 / 真雪球期权 -> R3(中风险)
+    if pt == "信托产品":
+        if "现金管理" in comb:
+            return "R2(中低风险)"
+        return "R3(中风险)"
+    has_true_snowball = ("雪球" in comb) and ("金雪球" not in comb)
+    if has_true_snowball or any(
+        k in comb
+        for k in (
+            "混合类", "FOF", "fof", "多资产", "股债混合", "固收+", "可转债",
+            "量化", "私募投资基金", "私募基金", "私募证券", "全球资产配置",
+        )
+    ):
+        return "R3(中风险)"
+
+    # 9. 券商收益凭证（保本/固定收益凭证/募集资金合规保本 -> R1；非保本/浮动收益 -> R2）
+    if pt == "券商收益凭证" or "收益凭证" in comb or "收益类凭证" in comb:
+        if is_non_guar or "浮动收益" in comb or "挂钩" in comb:
+            return "R2(中低风险)"
+        if any(k in comb for k in ("固定收益凭证", "节节升利", "收益宝", "稳健宝")) or fund_source == "闲置募集资金":
+            return "R1(低风险)"
+        return "R2(中低风险)"
+
+    # 10. 固定收益类银行理财 / 净值型银行理财 / 固收资管计划 / 公募债基 -> R2(中低风险)
+    if pt in ("银行/机构理财", "资管计划"):
+        return "R2(中低风险)"
+    if is_non_guar or is_bond or any(
+        k in comb for k in ("固定收益", "净值型", "封闭式", "开放式", "理财产品", "理财计划", "资产管理", "公募", "债券")
+    ):
+        return "R2(中低风险)"
+
+    # 11. 其他类别中仍明确含“存单/存款”的兜底 -> R1(低风险)
+    if "存单" in comb or "存款" in comb:
+        return "R1(低风险)"
+
+    return "未披露"
+
+
 def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = "") -> Tuple[Optional[float], str]:
     """
     解析金额并统一转换为“万元”，返回 (amount_wan, currency)。

@@ -36,6 +36,29 @@ STATUS_STYLES = {
     ),
 }
 
+RISK_STYLES = {
+    "R1(低风险)": (
+        PatternFill(start_color="ECFDF5", end_color="ECFDF5", fill_type="solid"),
+        Font(name="Microsoft YaHei", size=9.5, bold=True, color="047857"),
+    ),
+    "R2(中低风险)": (
+        PatternFill(start_color="EFF6FF", end_color="EFF6FF", fill_type="solid"),
+        Font(name="Microsoft YaHei", size=9.5, bold=True, color="1D4ED8"),
+    ),
+    "R3(中风险)": (
+        PatternFill(start_color="FFFBEB", end_color="FFFBEB", fill_type="solid"),
+        Font(name="Microsoft YaHei", size=9.5, bold=True, color="B45309"),
+    ),
+    "R4(中高风险)": (
+        PatternFill(start_color="FFF7ED", end_color="FFF7ED", fill_type="solid"),
+        Font(name="Microsoft YaHei", size=9.5, bold=True, color="C2410C"),
+    ),
+    "R5(高风险)": (
+        PatternFill(start_color="FEF2F2", end_color="FEF2F2", fill_type="solid"),
+        Font(name="Microsoft YaHei", size=9.5, bold=True, color="B91C1C"),
+    ),
+}
+
 THIN_BORDER = Border(
     left=Side(style="thin", color="E2E8F0"),
     right=Side(style="thin", color="E2E8F0"),
@@ -58,6 +81,7 @@ DETAIL_COLUMNS = [
     ("分支行/营业部", "branch_name", 20, "left"),
     ("产品名称", "product_name", 30, "left"),
     ("产品类型", "product_type", 14, "center"),
+    ("风险级别", "risk_level", 14, "center"),
     ("金额(万元)", "amount_wan", 14, "right"),
     ("币种", "currency", 8, "center"),
     ("收益率区间", "yield_rate_raw", 15, "center"),
@@ -114,6 +138,10 @@ def _write_detail_sheet(ws, items: List[Dict[str, Any]]) -> None:
 
             if key == "maturity_status" and val in STATUS_STYLES:
                 fill, font = STATUS_STYLES[val]
+                cell.fill = fill
+                cell.font = font
+            elif key == "risk_level" and val in RISK_STYLES:
+                fill, font = RISK_STYLES[val]
                 cell.fill = fill
                 cell.font = font
             elif is_zebra:

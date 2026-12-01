@@ -16,8 +16,10 @@ from app.normalizer import (
     normalize_fund_source,
     normalize_institution,
     normalize_product_type,
+    normalize_risk_level,
     parse_amount_wan,
     parse_date_range,
+    parse_explicit_risk_level,
     parse_income_wan,
     parse_single_date,
     parse_yield_rate,
@@ -30,7 +32,8 @@ COLUMN_PATTERNS: List[Tuple[str, Tuple[str, ...]]] = [
     ("entrusting_party", ("委托方", "认购方", "购买方", "实施主体", "投资主体", "委托人", "购买主体", "子公司名称", "公司名称")),
     ("institution", ("受托方", "受托人", "受托机构", "签约方", "签约银行", "发行主体", "发行机构", "发行方", "发行人", "合作机构", "合作方", "理财机构", "理财银行", "金融机构", "银行名称", "存款银行", "存放银行", "开户银行", "开户行", "存款机构", "销售机构", "代销机构", "机构名称", "管理人", "交易对手")),
     ("product_name", ("产品名称", "理财产品名称", "投资产品名称", "存款产品", "产品简称", "理财品种", "现金管理产品", "名称")),
-    ("product_type", ("产品类型", "收益类型", "产品品种", "投资类型", "理财类型", "风险等级", "保本类型", "产品类别", "类型")),
+    ("risk_level", ("产品风险等级", "产品风险评级", "内部风险评级", "风险等级", "风险评级", "风险评定", "风险水平", "风险级别")),
+    ("product_type", ("产品类型", "收益类型", "产品品种", "投资类型", "理财类型", "保本类型", "产品类别", "类型")),
     ("actual_income", ("实际收益", "获得收益", "已获收益", "实现收益", "投资收益", "收益金额", "实际获得收益", "利息收入", "实际利息")),
     ("unredeemed", ("逾期未收回", "未到期金额", "尚未收回", "未收回本金", "未收回金额", "期末余额")),
     ("redeem_amount", ("赎回金额", "收回本金", "赎回本金", "到期收回金额", "已收回本金", "收回金额")),
@@ -332,7 +335,7 @@ def _is_header_like_row(row: List[str]) -> bool:
         "收益类型", "产品金额", "投资金额", "认购金额", "购买金额", "委托金额", "理财金额",
         "赎回金额", "金额（", "金额(", "预计年化", "预期年化", "年化收益率", "预计年收益率",
         "实际收益", "起息日", "到期日", "到息日", "起始日", "终止日", "产品期限", "资金来源",
-        "关联交易", "关联关系", "是否赎回", "本金收回情况", "投资方向",
+        "关联交易", "关联关系", "是否赎回", "本金收回情况", "投资方向", "风险等级", "风险评级",
     )
     hits = 0
     for cell in row:
@@ -674,6 +677,10 @@ def _try_parse_kv_table(
     _, inst_raw = find_val(("受托方", "受托人", "签约方", "发行机构", "银行", "合作机构", "管理人"))
     _, prod_name = find_val(("产品名称", "理财产品名称", "投资产品"))
     _, prod_type_raw = find_val(("产品类型", "收益类型", "产品品种"))
+    _, risk_raw = find_val(
+        ("产品风险等级", "产品风险评级", "内部风险评级", "风险等级", "风险评级", "风险评定", "风险水平", "风险级别", "产品风险"),
+        exclude=("提示", "控制", "措施", "防范", "分析", "评估", "管理"),
+    )
     amt_k, amt_raw = find_val(("认购金额", "购买金额", "投资金额", "委托金额", "产品金额", "金额", "本金", "赎回金额"))
     _, curr_raw = find_val(("币种",))
     _, rate_raw = find_val(("年化收益率", "预计年收益率", "预期年化", "收益率", "年化利率"))
@@ -754,6 +761,12 @@ def _try_parse_kv_table(
             if e_iso and ann_date_str and e_iso > ann_date_str:
                 income_wan = None
 
+    kv_prod_std = normalize_product_type(prod_name, prod_type_raw)
+    kv_fund_src = normalize_fund_source(fund_raw, ann.get("fund_source_hint", ""))
+    kv_risk_exp = parse_explicit_risk_level(risk_raw, allow_bare_words=True)
+    kv_risk_lvl = normalize_risk_level(
+        risk_raw, kv_prod_std, prod_type_raw, prod_name or prod_type_raw, inst_type, kv_fund_src
+    )
     rec: Dict[str, Any] = {
         "announcement_id": ann["announcement_id"],
         "sec_code": ann["sec_code"],
@@ -769,8 +782,10 @@ def _try_parse_kv_table(
         "institution_main": inst_main or inst_raw,
         "branch_name": branch_name,
         "product_name": prod_name or prod_type_raw,
-        "product_type": normalize_product_type(prod_name, prod_type_raw),
+        "product_type": kv_prod_std,
         "product_type_raw": prod_type_raw,
+        "risk_level": kv_risk_lvl,
+        "_risk_explicit": bool(kv_risk_exp),
         "amount_wan": amount_wan,
         "amount_raw": amt_raw,
         "currency": currency,
@@ -783,7 +798,7 @@ def _try_parse_kv_table(
         "end_date": e_disp or term_raw,
         "end_date_iso": e_iso,
         "term_raw": term_raw,
-        "fund_source": normalize_fund_source(fund_raw, ann.get("fund_source_hint", "")),
+        "fund_source": kv_fund_src,
         "section_title": table.section_heading[:80] or "竖排明细表",
         "pdf_url": ann["pdf_url"],
         "ann_title": ann["title"],
@@ -871,6 +886,7 @@ def _rows_to_records(
         inst_raw = get_cell(row, "institution")
         prod_name = get_cell(row, "product_name")
         prod_type_raw = get_cell(row, "product_type")
+        risk_raw = get_cell(row, "risk_level")
         amt_cell = get_cell(row, "amount")
         red_cell = get_cell(row, "redeem_amount")
         red_hdr = get_hdr("redeem_amount")
@@ -1142,6 +1158,10 @@ def _rows_to_records(
                 continue
         maturity_status = compute_maturity_status(row_rec_type, end_disp, end_iso, term_raw)
         fund_source = normalize_fund_source(fund_raw, ann.get("fund_source_hint", ""))
+        row_risk_exp = parse_explicit_risk_level(risk_raw, allow_bare_words=True)
+        risk_level = normalize_risk_level(
+            risk_raw, prod_type_std, prod_type_raw, prod_name, inst_type, fund_source
+        )
 
         rec: Dict[str, Any] = {
             "announcement_id": ann["announcement_id"],
@@ -1160,6 +1180,8 @@ def _rows_to_records(
             "product_name": prod_name,
             "product_type": prod_type_std,
             "product_type_raw": prod_type_raw,
+            "risk_level": risk_level,
+            "_risk_explicit": bool(row_risk_exp),
             "amount_wan": amount_wan,
             "amount_raw": amt_raw,
             "currency": currency,
@@ -1248,9 +1270,20 @@ def _extract_contract_date_clauses(
 
         _, s_iso = parse_single_date(s_raw)
         _, e_iso = parse_single_date(e_raw)
-        if not (s_iso or e_iso):
-            continue
         if s_iso and e_iso and e_iso < s_iso:
+            s_iso, e_iso = "", ""
+
+        r_exp = ""
+        for k, v in kv.items():
+            if any(ex in k for ex in ("提示", "控制", "措施", "防范", "分析", "评估", "管理")):
+                continue
+            if any(w in k for w in ("产品风险等级", "产品风险评级", "内部风险评级", "风险等级", "风险评级", "风险评定", "风险水平", "风险级别", "产品风险")):
+                cand_r = parse_explicit_risk_level(v, allow_bare_words=True)
+                if cand_r:
+                    r_exp = cand_r
+                    break
+
+        if not (s_iso or e_iso or r_exp):
             continue
 
         p_name = ""
@@ -1268,7 +1301,7 @@ def _extract_contract_date_clauses(
                 amt_wan, _ = parse_amount_wan(v, k)
 
         ctx = clean_text(f"{tb.section_heading} {tb.context_above[-80:]} {p_name} {p_code} {' '.join(kv.values())[:200]}")
-        ck = (s_iso, e_iso, clean_text(t_raw), round(amt_wan, 1) if amt_wan else None, clean_text(p_name)[:30])
+        ck = (s_iso, e_iso, clean_text(t_raw), round(amt_wan, 1) if amt_wan else None, clean_text(p_name)[:30], r_exp)
         if ck not in seen_keys:
             seen_keys.add(ck)
             clauses.append(
@@ -1279,11 +1312,12 @@ def _extract_contract_date_clauses(
                     "amount_wan": amt_wan,
                     "prod_name": p_name,
                     "prod_code": p_code,
+                    "risk_level": r_exp,
                     "context": ctx,
                 }
             )
 
-    # 2. 从正文条款段落抽取（如荣泰健康：“起息日：2026年11月27日 ... 到期日：2027年3月2日 ... 购买金额：4,500万元”）
+    # 2. 从正文条款段落抽取（如荣泰健康：“起息日：2026年11月27日 ... 到期日：2027年3月2日 ... 产品风险评级：中低风险”）
     clean_body = re.sub(r"[ \t\r]+", "", full_text or "")
     start_pat = re.compile(
         r"(?:产品起息日|收益起算日|起息日|成立日|起始日|起算日)[：:]\s*(20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?)"
@@ -1296,6 +1330,9 @@ def _extract_contract_date_clauses(
     )
     amt_pat = re.compile(
         r"(?:认购金额|购买金额|投资金额|委托金额|产品金额|本金)[：:]\s*(?:人民币)?([\d,.]+\s*[万亿]?元?)"
+    )
+    risk_anchor_pat = re.compile(
+        r"(?:产品风险等级|产品风险评级|内部风险评级|风险评定等级|风险等级|风险评级|风险级别|产品风险)(?:评定为|评级为|为|[：:])\s*([^\n。；;，,]{1,28})"
     )
 
     for m in start_pat.finditer(clean_body):
@@ -1318,9 +1355,11 @@ def _extract_contract_date_clauses(
         t_raw = mt.group(1) if mt else ""
         ma = amt_pat.search(win)
         amt_wan = parse_amount_wan(ma.group(1))[0] if ma else None
+        mr = risk_anchor_pat.search(win)
+        r_exp = parse_explicit_risk_level(mr.group(1), allow_bare_words=True) if mr else ""
 
         ctx = clean_text(win)
-        ck = (s_iso, e_iso, clean_text(t_raw), round(amt_wan, 1) if amt_wan else None, "")
+        ck = (s_iso, e_iso, clean_text(t_raw), round(amt_wan, 1) if amt_wan else None, "", r_exp)
         if ck not in seen_keys:
             seen_keys.add(ck)
             clauses.append(
@@ -1331,6 +1370,36 @@ def _extract_contract_date_clauses(
                     "amount_wan": amt_wan,
                     "prod_name": "",
                     "prod_code": "",
+                    "risk_level": r_exp,
+                    "context": ctx,
+                }
+            )
+
+    # 3. 兜底抓取正文中独立出现的显式锚定风险评级段落（如康弘药业“产品风险：本期产品风险评定等级为I级”、爱尔眼科“风险等级：R1”）
+    for mr in risk_anchor_pat.finditer(clean_body):
+        r_exp = parse_explicit_risk_level(mr.group(1), allow_bare_words=True)
+        if not r_exp:
+            continue
+        w_start = max(0, mr.start() - 260)
+        w_end = min(len(clean_body), mr.end() + 220)
+        win = clean_body[w_start:w_end]
+        ma = amt_pat.search(win)
+        amt_wan = parse_amount_wan(ma.group(1))[0] if ma else None
+        mt = term_pat.search(win)
+        t_raw = mt.group(1) if mt else ""
+        ctx = clean_text(win)
+        ck = ("", "", clean_text(t_raw), round(amt_wan, 1) if amt_wan else None, "", r_exp)
+        if ck not in seen_keys:
+            seen_keys.add(ck)
+            clauses.append(
+                {
+                    "start_iso": "",
+                    "end_iso": "",
+                    "term_raw": t_raw,
+                    "amount_wan": amt_wan,
+                    "prod_name": "",
+                    "prod_code": "",
+                    "risk_level": r_exp,
                     "context": ctx,
                 }
             )
@@ -1360,8 +1429,19 @@ def _enrich_records_from_contract_clauses(
     full_text: str,
 ) -> None:
     """
-    用同一份公告后文「合同主要条款」中的精确起息日、到期日，回填汇总横表里缺失的起息日及“约...”推算到期日。
+    用同一份公告后文「合同主要条款」中的精确起息日、到期日及显式风险评级，
+    回填汇总横表里缺失的起息日、“约...”推算到期日，以及未直接写入表格列的显式产品风险评级（R1-R5）。
     """
+    clauses = _extract_contract_date_clauses(merged_tables, full_text)
+    if not clauses:
+        for rec in records:
+            rec.pop("_risk_explicit", None)
+        return
+
+    date_clauses = [c for c in clauses if c.get("start_iso") or c.get("end_iso")]
+    risk_clauses = [c for c in clauses if c.get("risk_level")]
+
+    # Part A: 回填缺失起息日与推算到期日
     need_recs = [
         r
         for r in records
@@ -1372,129 +1452,167 @@ def _enrich_records_from_contract_clauses(
             or "推算" in (r.get("end_date") or "")
         )
     ]
-    if not need_recs:
-        return
+    if need_recs and date_clauses:
+        unique_date_pairs = {(c["start_iso"], c["end_iso"]) for c in date_clauses}
 
-    clauses = _extract_contract_date_clauses(merged_tables, full_text)
-    if not clauses:
-        return
+        for r_idx, r in enumerate(need_recs):
+            ann_dt_str = r.get("announce_date") or ""
+            try:
+                ann_dt = datetime.strptime(ann_dt_str, "%Y-%m-%d").date() if ann_dt_str else None
+            except ValueError:
+                ann_dt = None
 
-    # 校验唯一日期对（例如两个产品共享同一张合同条款表）
-    unique_date_pairs = {(c["start_iso"], c["end_iso"]) for c in clauses}
+            r_term_days = _term_to_days(r.get("term_raw") or "")
+            r_prod = clean_text(r.get("product_name") or "")
+            prod_tokens = [
+                tok
+                for tok in re.findall(r"[A-Za-z]{2,}\d{3,}|\d{3,}", r_prod)
+                if tok not in ("2024", "2025", "2026", "2027", "2028")
+            ]
 
-    for r_idx, r in enumerate(need_recs):
-        ann_dt_str = r.get("announce_date") or ""
-        try:
-            ann_dt = datetime.strptime(ann_dt_str, "%Y-%m-%d").date() if ann_dt_str else None
-        except ValueError:
-            ann_dt = None
-
-        r_term_days = _term_to_days(r.get("term_raw") or "")
-        r_prod = clean_text(r.get("product_name") or "")
-        # 抽取产品名中的期号/编码特征（>=3位数字或字母数字编号，排除年份2024/2025/2026）
-        prod_tokens = [
-            tok
-            for tok in re.findall(r"[A-Za-z]{2,}\d{3,}|\d{3,}", r_prod)
-            if tok not in ("2024", "2025", "2026", "2027", "2028")
-        ]
-
-        best_c = None
-        best_score = -1
-        for c in clauses:
-            s_iso = c["start_iso"]
-            e_iso = c["end_iso"]
-            # 硬性一致性检查：起息日不能离公告日过远（新购产品一般起息日在公告日前40天~后15天内）
-            if s_iso and ann_dt:
-                try:
-                    s_dt = datetime.strptime(s_iso, "%Y-%m-%d").date()
-                    delta = (s_dt - ann_dt).days
-                    if delta < -45 or delta > 20:
+            best_c = None
+            best_score = -1
+            for c in date_clauses:
+                s_iso = c["start_iso"]
+                e_iso = c["end_iso"]
+                if s_iso and ann_dt:
+                    try:
+                        s_dt = datetime.strptime(s_iso, "%Y-%m-%d").date()
+                        delta = (s_dt - ann_dt).days
+                        if delta < -45 or delta > 20:
+                            continue
+                    except ValueError:
                         continue
-                except ValueError:
-                    continue
-            # 硬性一致性检查：若双方都有天数期限，跨度误差必须 <= 10 天
-            if s_iso and e_iso and r_term_days:
-                try:
-                    span = (
-                        datetime.strptime(e_iso, "%Y-%m-%d").date()
-                        - datetime.strptime(s_iso, "%Y-%m-%d").date()
-                    ).days
-                    if abs(span - r_term_days) > 10:
+                if s_iso and e_iso and r_term_days:
+                    try:
+                        span = (
+                            datetime.strptime(e_iso, "%Y-%m-%d").date()
+                            - datetime.strptime(s_iso, "%Y-%m-%d").date()
+                        ).days
+                        if abs(span - r_term_days) > 10:
+                            continue
+                    except ValueError:
                         continue
-                except ValueError:
-                    continue
 
-            score = 0
-            if prod_tokens and any(tok in c["context"] for tok in prod_tokens):
-                score += 50
-            if c["amount_wan"] is not None and r.get("amount_wan") is not None:
-                if abs(float(c["amount_wan"]) - float(r["amount_wan"])) <= 0.05:
-                    score += 30
-            c_term_days = _term_to_days(c["term_raw"])
-            if r_term_days and c_term_days and abs(r_term_days - c_term_days) <= 3:
-                score += 20
-            inst_m = clean_text(r.get("institution_main") or "")
-            if inst_m and inst_m != "未披露" and inst_m[:4] in c["context"]:
-                score += 10
+                score = 0
+                if prod_tokens and any(tok in c["context"] for tok in prod_tokens):
+                    score += 50
+                if c["amount_wan"] is not None and r.get("amount_wan") is not None:
+                    if abs(float(c["amount_wan"]) - float(r["amount_wan"])) <= 0.05:
+                        score += 30
+                c_term_days = _term_to_days(c["term_raw"])
+                if r_term_days and c_term_days and abs(r_term_days - c_term_days) <= 3:
+                    score += 20
+                inst_m = clean_text(r.get("institution_main") or "")
+                if inst_m and inst_m != "未披露" and inst_m[:4] in c["context"]:
+                    score += 10
 
-            if score > best_score:
-                best_score = score
-                best_c = c
+                if score > best_score:
+                    best_score = score
+                    best_c = c
 
-        # 采纳条件：明确特征匹配 (>=20)，或整份公告仅有一组唯一合同日期，或条款数与缺失记录数严格 1-to-1 对应
-        chosen = None
-        if best_c is not None and best_score >= 20:
-            chosen = best_c
-        elif best_c is not None and len(unique_date_pairs) == 1:
-            chosen = best_c
-        elif len(clauses) == len(need_recs):
-            cand = clauses[r_idx]
-            ok_1to1 = True
-            if cand["start_iso"] and cand["end_iso"] and r_term_days:
-                try:
-                    span = (
-                        datetime.strptime(cand["end_iso"], "%Y-%m-%d").date()
-                        - datetime.strptime(cand["start_iso"], "%Y-%m-%d").date()
-                    ).days
-                    if abs(span - r_term_days) > 10:
-                        ok_1to1 = False
-                except ValueError:
-                    pass
-            if ok_1to1:
-                chosen = cand
+            chosen = None
+            if best_c is not None and best_score >= 20:
+                chosen = best_c
+            elif best_c is not None and len(unique_date_pairs) == 1:
+                chosen = best_c
+            elif len(date_clauses) == len(need_recs):
+                cand = date_clauses[r_idx]
+                ok_1to1 = True
+                if cand["start_iso"] and cand["end_iso"] and r_term_days:
+                    try:
+                        span = (
+                            datetime.strptime(cand["end_iso"], "%Y-%m-%d").date()
+                            - datetime.strptime(cand["start_iso"], "%Y-%m-%d").date()
+                        ).days
+                        if abs(span - r_term_days) > 10:
+                            ok_1to1 = False
+                    except ValueError:
+                        pass
+                if ok_1to1:
+                    chosen = cand
 
-        if not chosen:
-            continue
+            if not chosen:
+                continue
 
-        changed = False
-        if chosen["start_iso"] and not r.get("start_date"):
-            r["start_date"] = chosen["start_iso"]
-            changed = True
-        if chosen["end_iso"] and (
-            not r.get("end_date_iso")
-            or (r.get("end_date") or "").startswith("约")
-            or "推算" in (r.get("end_date") or "")
-        ):
-            r["end_date"] = chosen["end_iso"]
-            r["end_date_iso"] = chosen["end_iso"]
-            changed = True
-        elif chosen["start_iso"] and r.get("term_raw") and (
-            not r.get("end_date_iso") or (r.get("end_date") or "").startswith("约")
-        ):
-            est = estimate_end_date(chosen["start_iso"], r["term_raw"])
-            if est:
-                r["end_date_iso"] = est
-                r["end_date"] = f"{est}(按{r['term_raw']}推算)"
+            changed = False
+            if chosen["start_iso"] and not r.get("start_date"):
+                r["start_date"] = chosen["start_iso"]
                 changed = True
+            if chosen["end_iso"] and (
+                not r.get("end_date_iso")
+                or (r.get("end_date") or "").startswith("约")
+                or "推算" in (r.get("end_date") or "")
+            ):
+                r["end_date"] = chosen["end_iso"]
+                r["end_date_iso"] = chosen["end_iso"]
+                changed = True
+            elif chosen["start_iso"] and r.get("term_raw") and (
+                not r.get("end_date_iso") or (r.get("end_date") or "").startswith("约")
+            ):
+                est = estimate_end_date(chosen["start_iso"], r["term_raw"])
+                if est:
+                    r["end_date_iso"] = est
+                    r["end_date"] = f"{est}(按{r['term_raw']}推算)"
+                    changed = True
+            if chosen.get("risk_level") and not r.get("_risk_explicit"):
+                r["risk_level"] = chosen["risk_level"]
+                r["_risk_explicit"] = True
 
-        if changed:
-            r["maturity_status"] = compute_maturity_status(
-                r["record_type"], r.get("end_date") or "", r.get("end_date_iso") or "", r.get("term_raw") or ""
-            )
+            if changed:
+                r["maturity_status"] = compute_maturity_status(
+                    r["record_type"], r.get("end_date") or "", r.get("end_date_iso") or "", r.get("term_raw") or ""
+                )
+
+    # Part B: 用合同条款/正文中锚定的显式风险评级（如“风险等级：R1”“产品风险评级：中低风险”）回填未显式标注风险列的记录
+    if risk_clauses:
+        unique_risks = {c["risk_level"] for c in risk_clauses if c.get("risk_level")}
+        buy_recs = [x for x in records if x.get("record_type") == "本次新购"]
+        buy_inst_types = {(x.get("institution_main"), x.get("product_type")) for x in buy_recs}
+        for r in records:
+            if r.get("_risk_explicit"):
+                continue
+            r_term_days = _term_to_days(r.get("term_raw") or "")
+            r_prod = clean_text(r.get("product_name") or "")
+            prod_tokens = [
+                tok
+                for tok in re.findall(r"[A-Za-z]{2,}\d{3,}|\d{3,}", r_prod)
+                if tok not in ("2024", "2025", "2026", "2027", "2028")
+            ]
+            best_rc = None
+            best_rs = -1
+            for c in risk_clauses:
+                score = 0
+                if prod_tokens and any(tok in c["context"] for tok in prod_tokens):
+                    score += 50
+                if c["amount_wan"] is not None and r.get("amount_wan") is not None:
+                    if abs(float(c["amount_wan"]) - float(r["amount_wan"])) <= 0.05:
+                        score += 30
+                c_term_days = _term_to_days(c["term_raw"])
+                if r_term_days and c_term_days and abs(r_term_days - c_term_days) <= 3:
+                    score += 20
+                inst_m = clean_text(r.get("institution_main") or "")
+                if inst_m and inst_m != "未披露" and inst_m[:4] in c["context"]:
+                    score += 10
+                if score > best_rs:
+                    best_rs = score
+                    best_rc = c
+
+            if best_rc is not None and best_rs >= 20:
+                r["risk_level"] = best_rc["risk_level"]
+                r["_risk_explicit"] = True
+            elif (
+                len(unique_risks) == 1
+                and r.get("record_type") == "本次新购"
+                and (len(buy_recs) == 1 or len(buy_inst_types) == 1)
+            ):
+                r["risk_level"] = next(iter(unique_risks))
+                r["_risk_explicit"] = True
 
     # 若有任何记录的起息日/到期日被回填，统一刷新本公告内所有记录指纹（保持同公告多笔序号唯一）
     dup_counter: Dict[str, int] = {}
     for rec in records:
+        rec.pop("_risk_explicit", None)
         base_k = f"{rec['record_type']}|{rec['institution_main']}|{rec['product_name']}|{rec['amount_wan']}|{rec['start_date']}|{rec['end_date']}"
         dup_counter[base_k] = dup_counter.get(base_k, 0) + 1
         rec["_dup_seq"] = dup_counter[base_k] - 1
@@ -1520,6 +1638,7 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
     kv_end = re.search(r"(?:到期日|终止日|赎回日|投资到期日)[：:](20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?|随时[^\n。；;，,]{1,10}|无固定期限)", line_body)
     kv_term = re.search(r"(?:产品期限|存款期限|投资期限|存续期)[：:]([^\n。；;]{1,45})", line_body)
     kv_income = re.search(r"(?:实际收益|获得收益|投资收益|理财收益|利息收入)[：:](?:人民币)?([\d,.]+\s*[万亿]?元?)", line_body)
+    kv_risk = re.search(r"(?:产品风险等级|产品风险评级|内部风险评级|风险评定等级|风险等级|风险评级|风险级别|产品风险)(?:评定为|评级为|为|[：:])([^\n。；;，,]{1,28})", line_body)
 
     if kv_inst and kv_amt:
         inst_raw = re.split(r"[（(][一二三四五六七八九十\d]+[）)]", kv_inst.group(1))[0].strip()
@@ -1544,6 +1663,8 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
                 e_iso = estimate_end_date(s_iso, term_raw)
             rec_type = "到期赎回" if (ann.get("ann_category") == "到期赎回" or kv_income) else "本次新购"
             income_wan = parse_income_wan(kv_income.group(1), "", amount_wan) if kv_income else None
+            prose_pt = normalize_product_type(prod_name, "")
+            prose_fs = normalize_fund_source("", ann.get("fund_source_hint", ""))
             rec = {
                 "announcement_id": ann["announcement_id"],
                 "sec_code": ann["sec_code"],
@@ -1559,8 +1680,11 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
                 "institution_main": inst_main or inst_raw,
                 "branch_name": branch_name,
                 "product_name": prod_name,
-                "product_type": normalize_product_type(prod_name, ""),
+                "product_type": prose_pt,
                 "product_type_raw": "",
+                "risk_level": normalize_risk_level(
+                    kv_risk.group(1) if kv_risk else "", prose_pt, "", prod_name, inst_type, prose_fs
+                ),
                 "amount_wan": amount_wan,
                 "amount_raw": amt_raw,
                 "currency": currency,
@@ -1573,7 +1697,7 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
                 "end_date": e_disp or term_raw,
                 "end_date_iso": e_iso,
                 "term_raw": term_raw,
-                "fund_source": normalize_fund_source("", ann.get("fund_source_hint", "")),
+                "fund_source": prose_fs,
                 "section_title": "正文键值对提取",
                 "pdf_url": ann["pdf_url"],
                 "ann_title": ann["title"],
@@ -1664,6 +1788,12 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
         is_redeem = any(k in snippet for k in ("已赎回", "到期赎回", "到期收回", "到期兑付", "已收回本金")) or (income_wan is not None) or (ann.get("ann_category") == "到期赎回")
         rec_type = "到期赎回" if is_redeem else "本次新购"
         inst_type, inst_main, branch_name = normalize_institution(inst_raw, full_text)
+        sn_pt = normalize_product_type(prod_name, "")
+        sn_fs = normalize_fund_source(snippet, ann.get("fund_source_hint", ""))
+        sn_risk_m = re.search(
+            r"(?:产品风险等级|产品风险评级|内部风险评级|风险评定等级|风险等级|风险评级|风险级别|产品风险)(?:评定为|评级为|为|[：:])([^\n。；;，,]{1,28})",
+            snippet,
+        )
 
         rec = {
             "announcement_id": ann["announcement_id"],
@@ -1680,8 +1810,11 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
             "institution_main": inst_main or inst_raw,
             "branch_name": branch_name,
             "product_name": prod_name,
-            "product_type": normalize_product_type(prod_name, ""),
+            "product_type": sn_pt,
             "product_type_raw": "",
+            "risk_level": normalize_risk_level(
+                sn_risk_m.group(1) if sn_risk_m else "", sn_pt, "", prod_name, inst_type, sn_fs
+            ),
             "amount_wan": amount_wan,
             "amount_raw": amt_raw,
             "currency": currency,
@@ -1694,7 +1827,7 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
             "end_date": e_disp or term_raw,
             "end_date_iso": e_iso,
             "term_raw": term_raw,
-            "fund_source": normalize_fund_source(snippet, ann.get("fund_source_hint", "")),
+            "fund_source": sn_fs,
             "section_title": "正文语义提取",
             "pdf_url": ann["pdf_url"],
             "ann_title": ann["title"],
@@ -1817,6 +1950,8 @@ def parse_pdf_announcement(
             except Exception:
                 pass
         if records:
+            for r in records:
+                r.pop("_risk_explicit", None)
             return (company_name, "parsed", f"专项报告提取{len(records)}条记录", records)
         return (company_name, "skipped", "专项报告无逐笔现金管理明细表", [])
 
@@ -1854,6 +1989,8 @@ def parse_pdf_announcement(
             pass
 
     if records:
+        for r in records:
+            r.pop("_risk_explicit", None)
         return (company_name, "parsed", f"提取{len(records)}条记录", records)
 
     if ann.get("ann_category") in ("待识别", "额度授权") and any(

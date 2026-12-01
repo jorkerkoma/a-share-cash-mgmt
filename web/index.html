@@ -207,7 +207,7 @@
   /* Filter Grid */
   .filter-grid {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(12, minmax(0, 1fr));
     gap: 8px 10px;
     align-items: end;
   }
@@ -223,6 +223,8 @@
   .range-pair input { flex: 1; min-width: 0; }
   .range-pair span { color: var(--muted); font-size: 11px; flex-shrink: 0; }
   .span-2 { grid-column: span 2; }
+  .span-3 { grid-column: span 3; }
+  .span-4 { grid-column: span 4; }
   .filter-actions { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
   .filter-actions .btn { height: 32px; padding: 0 16px; white-space: nowrap; }
 
@@ -375,6 +377,14 @@
   .b-gray { background: var(--gray-bg); color: var(--gray-fg); }
   .b-buy { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
   .b-red { background: #fff7ed; color: #c2410c; border: 1px solid #fed7aa; }
+  .b-r1 { background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; }
+  .b-r2 { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+  .b-r3 { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
+  .b-r4 { background: #fff7ed; color: #c2410c; border: 1px solid #fed7aa; }
+  .b-r5 { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+  .b-r0 { background: #f1f5f9; color: #64748b; border: 1px solid #e2e8f0; }
+  .badge-click { cursor: pointer; transition: filter .12s, transform .12s; }
+  .badge-click:hover { filter: brightness(.95); transform: translateY(-0.5px); }
 
   /* Pagination / Bottom load controls — aligned bottom-left to avoid overlapping floating cloud badge */
   .pager {
@@ -406,7 +416,7 @@
 
   /* Tablet */
   @media (max-width: 1280px) {
-    .filter-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .filter-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
     .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .rank-grid { grid-template-columns: 1fr; }
   }
@@ -452,7 +462,8 @@
     .field.desktop-only-search { display: none; }
     .field input, .field select { height: 36px; font-size: 13px; }
     .combo-menu { top: 38px; }
-    .span-2 { grid-column: span 2; }
+    .span-2 { grid-column: span 1; }
+    .span-3, .span-4, .m-span-2 { grid-column: span 2; }
 
     .filter-footer { flex-direction: column; align-items: stretch; gap: 8px; margin-top: 8px; padding-top: 8px; }
     .summary-strip { gap: 6px 12px; font-size: 12px; }
@@ -567,14 +578,14 @@
 
       <div class="adv-filters" id="advFilters">
         <div class="filter-grid">
-          <div class="field span-2 desktop-only-search">
+          <div class="field span-4 desktop-only-search">
             <label>全局关键词（上市公司 / 代码 / 省市 / 银行 / 分行 / 券商 / 产品名）</label>
             <div class="input-clear-wrap">
               <input type="text" id="f_q" placeholder="如：濮阳惠成 / 苏州 / 福建海峡银行 / 结构性存款" oninput="syncDesktopSearch(this.value)" onkeydown="if(event.key==='Enter')searchRecords(1)" />
               <button type="button" class="clear-btn solo" id="clr_q" title="清空" onclick="clearField('f_q')">×</button>
             </div>
           </div>
-          <div class="field">
+          <div class="field span-2">
             <label>机构类型</label>
             <select id="f_inst_type" onchange="searchRecords(1)">
               <option value="">全部机构</option>
@@ -586,7 +597,7 @@
               <option value="其他">其他</option>
             </select>
           </div>
-          <div class="field">
+          <div class="field span-2">
             <label>主机构（银行/券商）</label>
             <div class="input-clear-wrap" id="instComboWrap">
               <input type="text" id="f_inst_main" autocomplete="off" placeholder="全部主机构（点击选择或搜索）"
@@ -596,33 +607,39 @@
               <div class="combo-menu" id="instComboMenu"></div>
             </div>
           </div>
-          <div class="field">
+          <div class="field span-2">
             <label>分支行 / 营业部</label>
             <div class="input-clear-wrap">
               <input type="text" id="f_branch" placeholder="如：深圳分行 / 支行" oninput="syncClearBtns()" onkeydown="if(event.key==='Enter')searchRecords(1)" />
               <button type="button" class="clear-btn solo" id="clr_branch" title="清空" onclick="clearField('f_branch')">×</button>
             </div>
           </div>
-          <div class="field">
+          <div class="field span-2">
             <label>产品类型</label>
             <select id="f_prod_type" onchange="searchRecords(1)">
               <option value="">全部产品</option>
             </select>
           </div>
 
-          <div class="field">
+          <div class="field span-2">
+            <label>产品风险级别（R1-R5）</label>
+            <select id="f_risk_level" onchange="searchRecords(1)">
+              <option value="">全部风险级别</option>
+            </select>
+          </div>
+          <div class="field span-2">
             <label>上市公司区域（省份）</label>
             <select id="f_province" onchange="onProvinceChange()">
               <option value="">全部省份</option>
             </select>
           </div>
-          <div class="field">
+          <div class="field span-2">
             <label>上市公司区域（城市）</label>
             <select id="f_city" onchange="searchRecords(1)">
               <option value="">全部城市</option>
             </select>
           </div>
-          <div class="field">
+          <div class="field span-2">
             <label>市场板块</label>
             <select id="f_market" onchange="searchRecords(1)">
               <option value="">沪深北全市场</option>
@@ -631,13 +648,13 @@
               <option value="北交所">北交所</option>
             </select>
           </div>
-          <div class="field">
+          <div class="field span-2">
             <label>资金来源</label>
             <select id="f_fund" onchange="searchRecords(1)">
               <option value="">募集 + 自有资金</option>
             </select>
           </div>
-          <div class="field">
+          <div class="field span-2">
             <label>金额区间（万元）</label>
             <div class="range-pair">
               <input type="number" id="f_min_amt" placeholder="最低" onkeydown="if(event.key==='Enter')searchRecords(1)" />
@@ -645,7 +662,8 @@
               <input type="number" id="f_max_amt" placeholder="最高" onkeydown="if(event.key==='Enter')searchRecords(1)" />
             </div>
           </div>
-          <div class="field">
+
+          <div class="field span-2">
             <label>年化收益率区间（%）</label>
             <div class="range-pair">
               <input type="number" step="0.1" id="f_min_yld" placeholder="最低%" onkeydown="if(event.key==='Enter')searchRecords(1)" />
@@ -653,8 +671,7 @@
               <input type="number" step="0.1" id="f_max_yld" placeholder="最高%" onkeydown="if(event.key==='Enter')searchRecords(1)" />
             </div>
           </div>
-
-          <div class="field">
+          <div class="field span-2">
             <label>交易类型</label>
             <select id="f_rec_type" onchange="searchRecords(1)">
               <option value="">新购 + 到期赎回</option>
@@ -662,7 +679,7 @@
               <option value="到期赎回">到期赎回</option>
             </select>
           </div>
-          <div class="field">
+          <div class="field span-2 m-span-2">
             <label>当前到期状态</label>
             <select id="f_status" onchange="searchRecords(1)">
               <option value="">全部状态</option>
@@ -675,7 +692,7 @@
               <option value="即将7天到期">未来7天即将到期</option>
             </select>
           </div>
-          <div class="field span-2">
+          <div class="field span-3">
             <label>公告日期区间</label>
             <div class="range-pair">
               <input type="date" id="f_ann_from" onchange="searchRecords(1)" />
@@ -683,7 +700,7 @@
               <input type="date" id="f_ann_to" onchange="searchRecords(1)" />
             </div>
           </div>
-          <div class="field span-2">
+          <div class="field span-3">
             <label>到期日期区间（仅明确日期）</label>
             <div class="range-pair">
               <input type="date" id="f_end_from" onchange="searchRecords(1)" />
@@ -726,6 +743,8 @@
         <option value="actual_income_wan:asc">实际收益（从低到高）</option>
         <option value="end_date_iso:asc">到期日期（最近优先）</option>
         <option value="start_date:desc">开始日期（最新优先）</option>
+        <option value="risk_level:asc">风险级别（低风险优先）</option>
+        <option value="risk_level:desc">风险级别（高风险优先）</option>
         <option value="province:asc">按省市区域排序</option>
       </select>
     </div>
@@ -743,6 +762,7 @@
             <th class="sortable" title="点击排序" onclick="toggleSort('institution_main')">受托机构（银行/券商） <span id="sort_institution_main"></span></th>
             <th class="sortable" title="点击排序" onclick="toggleSort('branch_name')">分支行 / 营业部 <span id="sort_branch_name"></span></th>
             <th class="sortable" title="点击排序" onclick="toggleSort('product_type')">产品名称 & 类型 <span id="sort_product_type"></span></th>
+            <th class="ctr sortable" title="点击按 R1-R5 风险级别排序" onclick="toggleSort('risk_level')">风险级别 <span id="sort_risk_level"></span></th>
             <th class="num sortable" title="点击排序" onclick="toggleSort('amount_wan')">金额（万元） <span id="sort_amount_wan"></span></th>
             <th class="ctr sortable" title="点击排序" onclick="toggleSort('yield_max')">收益率区间 <span id="sort_yield_max"></span></th>
             <th class="ctr sortable" title="点击排序" onclick="toggleSort('start_date')">开始日期 <span id="sort_start_date"></span></th>
@@ -753,7 +773,7 @@
           </tr>
         </thead>
         <tbody id="recordsTbody">
-          <tr><td colspan="15" class="empty">正在加载数据...</td></tr>
+          <tr><td colspan="16" class="empty">正在加载数据...</td></tr>
         </tbody>
       </table>
       <div id="tableScrollSentinel" class="scroll-sentinel"></div>
@@ -1070,6 +1090,7 @@ async function initStaticData() {
         term_raw: a[20] || '',
         fund_source: dGet(a[21]),
         pdf_url: a[22] ? (a[22].startsWith('http') ? a[22] : pdfPre + a[22]) : '',
+        risk_level: a.length > 23 ? dGet(a[23]) : '',
       };
       if (obj.record_type === '本次新购' && obj.end_date_iso) {
         if ((obj.maturity_status === '存续中' || obj.maturity_status === '未知') && obj.end_date_iso <= todayStr) {
@@ -1120,6 +1141,7 @@ function getFilterObject() {
     institution_main: 'f_inst_main',
     branch_name: 'f_branch',
     product_type: 'f_prod_type',
+    risk_level: 'f_risk_level',
     record_type: 'f_rec_type',
     maturity_status: 'f_status',
     fund_source: 'f_fund',
@@ -1169,6 +1191,7 @@ function staticMatchList(records, f) {
     if (f.institution_type && r.institution_type !== f.institution_type) return false;
     if (f.institution_main && r.institution_main !== f.institution_main) return false;
     if (f.product_type && r.product_type !== f.product_type) return false;
+    if (f.risk_level && (r.risk_level || '未披露') !== f.risk_level) return false;
     if (f.fund_source && r.fund_source !== f.fund_source) return false;
     if (f.branch_name) {
       if (f.branch_name === '__HAS_BRANCH__') {
@@ -1207,6 +1230,9 @@ function staticMatchList(records, f) {
   });
 }
 
+const RISK_LEVEL_ORDER = ['R1(低风险)', 'R2(中低风险)', 'R3(中风险)', 'R4(中高风险)', 'R5(高风险)', '未披露'];
+const RISK_LEVEL_RANK = { 'R1(低风险)': 1, 'R2(中低风险)': 2, 'R3(中风险)': 3, 'R4(中高风险)': 4, 'R5(高风险)': 5 };
+
 function staticSort(list, col, dir) {
   const mul = dir === 'asc' ? 1 : -1;
   const getVal = (r) => {
@@ -1216,6 +1242,7 @@ function staticSort(list, col, dir) {
       const y = r.yield_max !== null && r.yield_max !== undefined ? r.yield_max : r.yield_min;
       return y !== null && y !== undefined ? Number(y) : null;
     }
+    if (col === 'risk_level') return RISK_LEVEL_RANK[r.risk_level] || null;
     if (col === 'start_date') return r.start_date || null;
     if (col === 'end_date_iso') return r.end_date_iso || null;
     if (col === 'province') return (r.province && r.province !== '未知') ? (r.province + '|' + (r.city || '')) : null;
@@ -1312,7 +1339,18 @@ function staticFilters(f) {
   }
   const cities = Array.from(cityMap.values()).sort((a, b) => b.count - a.count);
 
-  return { product_types: prodTypes, fund_sources: fundSources, provinces, cities, top_institutions };
+  const fRisk = { ...f }; delete fRisk.risk_level;
+  const mRisk = staticMatchList(all, fRisk);
+  const riskMap = new Map();
+  for (const r of mRisk) {
+    const rl = r.risk_level || '未披露';
+    riskMap.set(rl, (riskMap.get(rl) || 0) + 1);
+  }
+  const risk_levels = RISK_LEVEL_ORDER
+    .filter(rl => (riskMap.get(rl) || 0) > 0 || rl !== '未披露')
+    .map(rl => ({ name: rl, count: riskMap.get(rl) || 0 }));
+
+  return { product_types: prodTypes, risk_levels, fund_sources: fundSources, provinces, cities, top_institutions };
 }
 
 function staticQueryRecords(f, sortBy, sortDir, page, pageSize) {
@@ -1477,7 +1515,7 @@ function downloadFilteredXlsxClient(items) {
     ['所在省份','province',false], ['所在城市','city',false], ['市场','market',false],
     ['交易类型','record_type',false], ['当前状态','maturity_status',false],
     ['机构类型','institution_type',false], ['受托机构(银行/券商)','institution_main',false], ['分支行/营业部','branch_name',false],
-    ['产品名称','product_name',false], ['产品类型','product_type',false],
+    ['产品名称','product_name',false], ['产品类型','product_type',false], ['风险级别','risk_level',false],
     ['金额(万元)','amount_wan',true], ['币种','currency',false],
     ['收益率区间','yield_rate_raw',false], ['最低收益率(%)','yield_min',true], ['最高收益率(%)','yield_max',true],
     ['开始日期','start_date',false], ['到期日期','end_date',false], ['实际收益(万元)','actual_income_wan',true],
@@ -1534,6 +1572,18 @@ function statusBadge(st) {
 function recTypeBadge(rt) {
   if (rt === '到期赎回') return '<span class="badge b-red">到期赎回</span>';
   return '<span class="badge b-buy">本次新购</span>';
+}
+function riskBadge(rl) {
+  const v = rl || '未披露';
+  const clsMap = {
+    'R1(低风险)': ['b-r1', 'R1 低风险'],
+    'R2(中低风险)': ['b-r2', 'R2 中低风险'],
+    'R3(中风险)': ['b-r3', 'R3 中风险'],
+    'R4(中高风险)': ['b-r4', 'R4 中高风险'],
+    'R5(高风险)': ['b-r5', 'R5 高风险'],
+  };
+  const pair = clsMap[v] || ['b-r0', v];
+  return `<span class="badge ${pair[0]} badge-click" title="点击按「${esc(v)}」筛选" onclick="quickFilterRisk('${esc(v)}')">${esc(pair[1])}</span>`;
 }
 
 function updateMobileFilterBadge() {
@@ -1633,6 +1683,16 @@ async function loadFilterOptions(initSelects = true) {
       (data.fund_sources || []).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
     fundSel.value = curFund;
   }
+
+  const riskSel = document.getElementById('f_risk_level');
+  const curRisk = riskSel.value;
+  const risks = data.risk_levels || [];
+  riskSel.innerHTML = '<option value="">全部风险级别</option>' +
+    risks.map(x => `<option value="${esc(x.name)}">${esc(x.name)} (${fmtInt(x.count)}笔)</option>`).join('');
+  if (curRisk && !risks.some(x => x.name === curRisk)) {
+    riskSel.innerHTML += `<option value="${esc(curRisk)}">${esc(curRisk)} (0笔)</option>`;
+  }
+  riskSel.value = curRisk;
 
   const provSel = document.getElementById('f_province');
   const curProv = provSel.value;
@@ -1781,6 +1841,7 @@ function renderTableRowsHtml(items, startIdx = 0) {
         <span class="ellipsis" title="${esc(it.product_name)}">${esc(it.product_name || '-')}</span>
         <span class="sub-meta">${esc(it.product_type || '')}${it.product_type_raw && it.product_type_raw !== it.product_type ? ' · ' + esc(it.product_type_raw) : ''}</span>
       </td>
+      <td class="ctr">${riskBadge(it.risk_level)}</td>
       <td class="num">${amtDisp}</td>
       ${yieldCellHtml}
       <td class="ctr nowrap">${esc(it.start_date || '-')}</td>
@@ -1834,7 +1895,7 @@ function renderMobileCardsHtml(items, startIdx = 0) {
       <div class="m-grid">
         <div><span class="m-k">受托机构（${esc(it.institution_type || '机构')}）</span><span class="m-v" style="color:var(--primary);" onclick="quickFilterInst('${esc(it.institution_main)}')">${esc(it.institution_main || '-')}</span></div>
         <div><span class="m-k">分支行 / 营业部</span><span class="m-v">${esc(brText)}</span></div>
-        <div class="m-kv-full"><span class="m-k">产品名称（${esc(it.product_type || '理财')}）</span><span class="m-v">${esc(it.product_name || '-')}</span></div>
+        <div class="m-kv-full"><span class="m-k">产品名称（${esc(it.product_type || '理财')}）</span><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;"><span class="m-v" style="flex:1;min-width:0;">${esc(it.product_name || '-')}</span>${riskBadge(it.risk_level)}</div></div>
         <div class="m-kv-full"><span class="m-k">起息日 → 到期日</span><span class="m-v">${esc(dateSpan)}</span></div>
         ${incHtml}
       </div>
@@ -1922,7 +1983,7 @@ async function searchRecords(page = 1) {
     const p = getFilterParams();
     p.set('page', 1);
     p.set('page_size', pageSize);
-    document.getElementById('recordsTbody').innerHTML = '<tr><td colspan="15" class="empty">查询中...</td></tr>';
+    document.getElementById('recordsTbody').innerHTML = '<tr><td colspan="16" class="empty">查询中...</td></tr>';
     const reqs = [fetch('/api/records?' + p.toString()).then(r => r.json()), loadFilterOptions(false)];
     [data] = await Promise.all(reqs);
   }
@@ -1942,13 +2003,13 @@ async function searchRecords(page = 1) {
 
   if (!items.length) {
     if (state.followedOnly && state.followedCodes.size === 0) {
-      tbody.innerHTML = '<tr><td colspan="15" class="empty">您还没有关注任何上市公司，点击任意公司名称右侧的 ♡ 即可加入“已关注上市公司”</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="16" class="empty">您还没有关注任何上市公司，点击任意公司名称右侧的 ♡ 即可加入“已关注上市公司”</td></tr>';
       cardList.innerHTML = '<div class="empty">您还没有关注任何上市公司，点击任意公司名称右侧的 ♡ 即可加入关注</div>';
     } else if (state.followedOnly) {
-      tbody.innerHTML = '<tr><td colspan="15" class="empty">已关注的上市公司在当前筛选条件下暂无匹配记录，可调整下方筛选条件或点击“已关注上市公司”重置</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="16" class="empty">已关注的上市公司在当前筛选条件下暂无匹配记录，可调整下方筛选条件或点击“已关注上市公司”重置</td></tr>';
       cardList.innerHTML = '<div class="empty">已关注的上市公司在当前筛选条件下暂无匹配记录</div>';
     } else {
-      tbody.innerHTML = '<tr><td colspan="15" class="empty">没有符合筛选条件的记录，请调整筛选条件或点击“重置条件”</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="16" class="empty">没有符合筛选条件的记录，请调整筛选条件或点击“重置条件”</td></tr>';
       cardList.innerHTML = '<div class="empty">没有符合筛选条件的记录，点击“重置条件”查看全部</div>';
     }
   } else {
@@ -2124,7 +2185,7 @@ function toggleFollowCompany(ev, btn) {
 
 function resetFilters(runSearch = true) {
   state.followedOnly = false;
-  ['f_q','f_q_mobile','f_province','f_city','f_inst_type','f_inst_main','f_branch','f_prod_type','f_rec_type','f_status','f_fund','f_market','f_min_amt','f_max_amt','f_min_yld','f_max_yld','f_ann_from','f_ann_to','f_end_from','f_end_to'].forEach(id => {
+  ['f_q','f_q_mobile','f_province','f_city','f_inst_type','f_inst_main','f_branch','f_prod_type','f_risk_level','f_rec_type','f_status','f_fund','f_market','f_min_amt','f_max_amt','f_min_yld','f_max_yld','f_ann_from','f_ann_to','f_end_from','f_end_to'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.value = '';
   });
@@ -2189,6 +2250,13 @@ function quickFilterRegion(prov, city='') {
   if (city && !Array.from(cSel.options).some(o => o.value === city)) cSel.add(new Option(city, city));
   cSel.value = city || '';
   syncClearBtns();
+  searchRecords(1);
+}
+function quickFilterRisk(rl) {
+  switchTab('records');
+  const sel = document.getElementById('f_risk_level');
+  if (rl && !Array.from(sel.options).some(o => o.value === rl)) sel.add(new Option(rl, rl));
+  sel.value = (sel.value === rl) ? '' : (rl || '');
   searchRecords(1);
 }
 

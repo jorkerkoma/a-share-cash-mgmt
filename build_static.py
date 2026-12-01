@@ -31,6 +31,7 @@ COMPACT_FIELDS = [
     "product_name",
     "product_type",
     "product_type_raw",
+    "risk_level",
     "amount_wan",
     "currency",
     "yield_rate_raw",
@@ -126,6 +127,7 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
             r["term_raw"] or "",
             intern_str(r["fund_source"]),
             pdf_val,
+            intern_str(r["risk_level"]),
         ])
 
     records_payload = {

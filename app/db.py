@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.config import DB_PATH
+from app.normalizer import RISK_LEVEL_ORDER, normalize_risk_level
 
 
 def init_db(db_path: Path = DB_PATH) -> None:
@@ -50,6 +51,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 product_name TEXT,
                 product_type TEXT,
                 product_type_raw TEXT,
+                risk_level TEXT DEFAULT '',
                 amount_wan REAL,
                 amount_raw TEXT,
                 currency TEXT DEFAULT '人民币',
@@ -110,14 +112,17 @@ def init_db(db_path: Path = DB_PATH) -> None:
             CREATE INDEX IF NOT EXISTS idx_ann_date ON announcements(announce_date);
             """
         )
-        # 安全增量迁移：为旧库自动补加 province / city 列及索引
+        # 安全增量迁移：为旧库自动补加 province / city / risk_level 列及索引
         cols = {r[1] for r in conn.execute("PRAGMA table_info(records)").fetchall()}
         if "province" not in cols:
             conn.execute("ALTER TABLE records ADD COLUMN province TEXT DEFAULT ''")
         if "city" not in cols:
             conn.execute("ALTER TABLE records ADD COLUMN city TEXT DEFAULT ''")
+        if "risk_level" not in cols:
+            conn.execute("ALTER TABLE records ADD COLUMN risk_level TEXT DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_province ON records(province)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_city ON records(city)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_records_risk_level ON records(risk_level)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_reconcile ON records(sec_code, record_type, institution_main)")
 
 
@@ -180,6 +185,15 @@ def replace_announcement_records(
     for rec in records:
         rec = dict(rec)
         rec.setdefault("created_at", now)
+        if not rec.get("risk_level"):
+            rec["risk_level"] = normalize_risk_level(
+                "",
+                rec.get("product_type") or "",
+                rec.get("product_type_raw") or "",
+                rec.get("product_name") or "",
+                rec.get("institution_type") or "",
+                rec.get("fund_source") or "",
+            )
 
         # 专项报告跨公告智能去重：若临时进展公告或更早专项报告已入库同笔交易，则不重复插入，并顺带补齐更细的分支行名称
         if str(rec.get("parse_method") or "").endswith("_special"):
@@ -245,7 +259,7 @@ def replace_announcement_records(
                     fingerprint, announcement_id, sec_code, sec_name, company_name,
                     market, announce_date, entrusting_party, record_type, maturity_status,
                     institution_raw, institution_type, institution_main, branch_name,
-                    product_name, product_type, product_type_raw,
+                    product_name, product_type, product_type_raw, risk_level,
                     amount_wan, amount_raw, currency,
                     yield_rate_raw, yield_min, yield_max,
                     actual_income_wan, actual_yield_pct,
@@ -255,7 +269,7 @@ def replace_announcement_records(
                     :fingerprint, :announcement_id, :sec_code, :sec_name, :company_name,
                     :market, :announce_date, :entrusting_party, :record_type, :maturity_status,
                     :institution_raw, :institution_type, :institution_main, :branch_name,
-                    :product_name, :product_type, :product_type_raw,
+                    :product_name, :product_type, :product_type_raw, :risk_level,
                     :amount_wan, :amount_raw, :currency,
                     :yield_rate_raw, :yield_min, :yield_max,
                     :actual_income_wan, :actual_yield_pct,
@@ -372,6 +386,7 @@ def build_where_clause(filters: Dict[str, Any]) -> Tuple[str, List[Any]]:
         ("institution_type", "institution_type"),
         ("institution_main", "institution_main"),
         ("product_type", "product_type"),
+        ("risk_level", "risk_level"),
         ("fund_source", "fund_source"),
         ("sec_code", "sec_code"),
     ]:
@@ -471,6 +486,7 @@ ALLOWED_SORT_COLS = {
     "institution_main": "institution_main",
     "branch_name": "branch_name",
     "product_type": "product_type",
+    "risk_level": "risk_level",
     "fund_source": "fund_source",
     "id": "id",
 }
@@ -481,6 +497,17 @@ def _build_order_sql(sort_by: str, sort_dir: str) -> str:
     d = "ASC" if str(sort_dir).lower() == "asc" else "DESC"
     if col == "id":
         return f"ORDER BY id {d}"
+    if col == "risk_level":
+        rank_expr = (
+            "CASE risk_level "
+            "WHEN 'R1(低风险)' THEN 1 "
+            "WHEN 'R2(中低风险)' THEN 2 "
+            "WHEN 'R3(中风险)' THEN 3 "
+            "WHEN 'R4(中高风险)' THEN 4 "
+            "WHEN 'R5(高风险)' THEN 5 "
+            "ELSE 99 END"
+        )
+        return f"ORDER BY (CASE WHEN risk_level IS NULL OR risk_level = '' OR risk_level = '未披露' THEN 1 ELSE 0 END) ASC, {rank_expr} {d}, id DESC"
     if col == "actual_income_wan":
         return f"ORDER BY (CASE WHEN actual_income_wan IS NULL THEN 1 ELSE 0 END) ASC, actual_income_wan {d}, id DESC"
     if col == "amount_wan":
@@ -762,14 +789,35 @@ def get_filter_options(filters: Optional[Dict[str, Any]] = None, db_path: Path =
     c_extra = "city IS NOT NULL AND city != '' AND city != '其他/未注明'"
     city_where = f"{c_where_sql} AND {c_extra}" if c_where_sql else f"WHERE {c_extra}"
 
+    # 4. 产品风险级别动态联动笔数（应用除 risk_level 本身之外的所有当前筛选条件，按 R1->R5->未披露 固定顺序排列）
+    risk_filters = dict(filters or {})
+    risk_filters.pop("risk_level", None)
+    r_where_sql, r_params = build_where_clause(risk_filters)
+    r_extra = "risk_level IS NOT NULL AND risk_level != ''"
+    risk_where = f"{r_where_sql} AND {r_extra}" if r_where_sql else f"WHERE {r_extra}"
+
     with get_conn(db_path) as conn:
         def distinct_list(sql: str) -> List[str]:
             return [r[0] for r in conn.execute(sql).fetchall() if r[0]]
+
+        risk_cnt_map = {
+            r[0]: r[1]
+            for r in conn.execute(
+                f"SELECT risk_level, COUNT(*) c FROM records {risk_where} GROUP BY risk_level",
+                r_params,
+            ).fetchall()
+        }
+        risk_levels = [
+            {"name": rl, "count": risk_cnt_map.get(rl, 0)}
+            for rl in RISK_LEVEL_ORDER
+            if risk_cnt_map.get(rl, 0) > 0 or rl in ("R1(低风险)", "R2(中低风险)", "R3(中风险)", "R4(中高风险)", "R5(高风险)")
+        ]
 
         return {
             "markets": distinct_list("SELECT DISTINCT market FROM records WHERE market != '' ORDER BY market"),
             "institution_types": distinct_list("SELECT DISTINCT institution_type FROM records WHERE institution_type != '' ORDER BY institution_type"),
             "product_types": distinct_list("SELECT DISTINCT product_type FROM records WHERE product_type != '' ORDER BY product_type"),
+            "risk_levels": risk_levels,
             "fund_sources": distinct_list("SELECT DISTINCT fund_source FROM records WHERE fund_source != '' ORDER BY fund_source"),
             "provinces": [
                 {"name": r[0], "count": r[1]}
