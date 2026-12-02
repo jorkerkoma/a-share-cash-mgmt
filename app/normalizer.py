@@ -51,6 +51,7 @@ BANK_ALIAS_MAP = {
     "瑞丰银行": "浙江绍兴瑞丰农村商业银行",
     "青农商行": "青岛农村商业银行",
     "渝农商行": "重庆农村商业银行",
+    "重庆农商行": "重庆农村商业银行",
 }
 
 BROKER_KEYWORDS = (
@@ -77,6 +78,7 @@ FLEXIBLE_KEYWORDS = (
     "随时", "无固定", "开放式", "开放", "活期", "T+0", "T+1", "t+0", "t+1",
     "工作日可赎", "每日可赎", "可转让", "按日", "滚动", "不定期", "通知存款",
     "协定存款", "无期限", "永久", "长期", "视情况",
+    "以认购方的赎回时间为准", "以委托人的赎回时间为准", "以具体赎回日期为准", "以实际赎回",
 )
 
 
@@ -259,6 +261,8 @@ def normalize_institution(raw: str, body_text: str = "") -> Tuple[str, str, str]
                 if main == alias:
                     main = full_name
                     break
+            if main.endswith("农商行") and len(main) >= 4:
+                main = main[:-3] + "农村商业银行"
 
     elif inst_type == "券商":
         m = re.match(
@@ -307,7 +311,10 @@ def normalize_institution(raw: str, body_text: str = "") -> Tuple[str, str, str]
         or main.startswith(("号", "——", "--"))
         or any(
             bad in main
-            for bad in ("大额存单", "固定收益类", "结构性存款", "累计购买", "十二个月", "募集资金", "自有资金", "网上银行")
+            for bad in (
+                "大额存单", "固定收益类", "结构性存款", "累计购买", "十二个月", "募集资金", "自有资金", "网上银行",
+                "委托理财", "投资理财", "银行理财", "结构性理财", "券商理财", "现金管理", "办理了", "购买了", "认购了",
+            )
         )
         or main in (
             "银行", "商业银行", "托商业银行", "大型商业银行", "国内大型商业银行", "国有大型商业银行", "股份制商业银行",
@@ -657,6 +664,8 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
     unit = None
     if re.search(r"亿", raw):
         unit = "yi"
+    elif re.search(r"百万", raw):
+        unit = "baiwan"
     elif re.search(r"万", raw):
         unit = "wan"
     elif re.search(r"千元", raw):
@@ -684,6 +693,8 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
 
     if unit == "yi":
         val_wan = num * 10000.0
+    elif unit == "baiwan":
+        val_wan = num * 100.0
     elif unit == "qian":
         val_wan = num / 10.0
     elif unit == "yuan":
@@ -860,6 +871,17 @@ def parse_single_date(raw: str) -> Tuple[str, str]:
         except ValueError:
             pass
 
+    # 匹配 PDF 逆序断行日期片段（如云意电气：'月20日2024年11' -> '2024-11-20'）
+    m3 = re.fullmatch(r"月(\d{1,2})日(20\d{2})年(\d{1,2})", text)
+    if m3:
+        d, y, mo = int(m3.group(1)), int(m3.group(2)), int(m3.group(3))
+        try:
+            dt = date(y, mo, d)
+            s = dt.strftime("%Y-%m-%d")
+            return (s, s)
+        except ValueError:
+            pass
+
     return (text, "")
 
 
@@ -881,10 +903,12 @@ def parse_date_range(raw: str) -> Tuple[str, str, str, str]:
         e_disp, e_iso = parse_single_date(dates[-1])
         return (s_disp, e_disp, e_iso, "")
     if len(dates) == 1:
-        # 可能是 "2026-11-20起随时转让"
+        # 可能是 "2026-11-20起随时转让" 或 "自2026年7月24日起计188天"
         s_disp, _ = parse_single_date(dates[0])
-        rest = text.replace(dates[0], "").strip("-~至到起 ")
+        rest = re.sub(r"^[自起计至到\-~]+", "", text.replace(dates[0], "").strip("-~至到起自 "))
         if rest:
+            if re.fullmatch(r"\d+(?:个?(?:自然|交易|工作)?)?[天日]|\d+个?[月年]", rest):
+                return (s_disp, "", "", rest)
             return (s_disp, rest, "", rest)
         return (s_disp, "", "", "")
     return ("", "", "", text)
