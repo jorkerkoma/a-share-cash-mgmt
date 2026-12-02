@@ -30,22 +30,23 @@ from app.normalizer import (
 COLUMN_PATTERNS: List[Tuple[str, Tuple[str, ...]]] = [
     ("seq", ("序号", "编号")),
     ("entrusting_party", ("委托方", "认购方", "购买方", "实施主体", "投资主体", "委托人", "购买主体", "子公司名称", "公司名称")),
-    ("institution", ("受托方", "受托人", "受托机构", "签约方", "签约银行", "发行主体", "发行机构", "发行方", "发行人", "合作机构", "合作方", "理财机构", "理财银行", "金融机构", "银行名称", "存款银行", "存放银行", "开户银行", "开户行", "存款机构", "销售机构", "代销机构", "机构名称", "管理人", "交易对手")),
+    ("institution", ("受托方", "受托人", "受托机构", "签约方", "签约对象", "签约机构", "签约银行", "发行主体", "发行机构", "发行方", "发行人", "合作机构", "合作方", "理财机构", "理财银行", "金融机构", "银行名称", "存款银行", "存放银行", "存放机构", "开户银行", "开户行", "存款机构", "销售机构", "代销机构", "机构名称", "资产管理人", "托管人", "管理人", "交易对手")),
     ("product_name", ("产品名称", "理财产品名称", "投资产品名称", "存款产品", "产品简称", "理财品种", "现金管理产品", "名称")),
     ("risk_level", ("产品风险等级", "产品风险评级", "内部风险评级", "风险等级", "风险评级", "风险评定", "风险水平", "风险级别")),
     ("product_type", ("产品类型", "收益类型", "产品品种", "投资类型", "理财类型", "保本类型", "产品类别", "类型")),
-    ("actual_income", ("实际收益", "获得收益", "已获收益", "实现收益", "投资收益", "收益金额", "实际获得收益", "利息收入", "实际利息")),
+    ("actual_income", ("实际收益", "实际损益", "获得收益", "已获收益", "实现收益", "投资收益", "理财收益", "到期收益", "收益金额", "实际获得收益", "利息收入", "实际利息")),
     ("unredeemed", ("逾期未收回", "未到期金额", "尚未收回", "未收回本金", "未收回金额", "期末余额")),
-    ("redeem_amount", ("赎回金额", "收回本金", "赎回本金", "到期收回金额", "已收回本金", "收回金额")),
+    ("redeem_amount", ("到期赎回情况本金", "赎回本金金额", "收回本金金额", "赎回金额", "收回本金", "赎回本金", "到期收回金额", "已收回本金", "收回金额")),
     ("amount", ("认购金额", "购买金额", "投资金额", "委托金额", "理财金额", "产品金额", "本金", "存款金额", "现金管理金额", "交易金额", "发生额", "金额", "规模")),
     ("actual_yield", ("实际年化", "实际收益率", "实际利率")),
     ("yield_rate", ("年化收益率", "预计年收益率", "预期年化", "预计年化", "预期收益", "预计收益", "收益率", "年收益率", "年化利率", "利率", "业绩比较基准", "基准收益")),
-    ("start_date", ("起息日", "起算日", "起始日", "开始日", "购买日", "认购日", "成立日", "存入日", "交易日", "买入日", "投资日期", "委托理财起始", "理财起始", "生效日", "协议生效", "计息日", "投资起始", "起息时间", "购买时间")),
-    ("end_date", ("到期日", "到息日", "终止日", "结束日", "赎回日", "收回日", "到账日", "委托理财终止", "投资到期")),
-    ("date_range", ("起止日", "起止时间", "投资期限", "理财期限", "产品期限", "存续期", "存款期限", "实际理财天数", "理财天数", "期限")),
+    ("start_date", ("起息日", "起算日", "起始日", "开始日", "起始时间", "开始时间", "委托认购日", "认购（起息）", "认购(起息)", "购买日", "认购日", "成立日", "存入日", "交易日", "买入日", "投资日期", "委托理财起始", "理财起始", "生效日", "协议生效", "计息日", "投资起始", "起息时间", "购买时间")),
+    ("end_date", ("到期日", "到息日", "终止日", "结束日", "终止时间", "到期时间", "赎回日", "赎回时间", "收回日", "到账日", "委托理财终止", "投资到期")),
+    ("date_range", ("起止日", "起止时间", "投资期限", "理财期限", "产品期限", "存续期", "存款期限", "收益计算天数", "计息天数", "投资天数", "实际理财天数", "理财天数", "期限")),
     ("fund_source", ("资金来源", "资金类型", "资金性质")),
     ("is_redeemed", ("是否赎回", "赎回情况", "本金收回情况", "本金及收益收回", "是否到期", "到期状态", "进展情况", "履约情况", "当前状态", "是否收回")),
     ("relation", ("关联关系", "关联交易")),
+    ("remark", ("备注",)),
 ]
 
 # 明确非理财产品表的列特征（募投项目表、专户信息表、审议表）
@@ -100,6 +101,39 @@ REDEEM_SECTION_HINTS = (
 )
 
 TOTAL_ROW_KEYWORDS = ("合计", "总计", "小计", "汇总", "累计", "共计")
+
+
+def _is_total_row_label(label: str) -> bool:
+    """
+    精准判断单元格是否是真正的“合计/小计/汇总/总计”行标签，
+    绝不误杀“中国工商银行区间累计型法人人民币结构性存款”等名称含“累计”的真实金融产品！
+    """
+    s = clean_text(label)
+    if not s:
+        return False
+    if len(s) > 14:
+        return False
+    if any(w in s for w in ("存款", "存单", "理财", "银行", "证券", "信托", "基金", "产品", "区间累计", "累计型")):
+        return False
+    if s in TOTAL_ROW_KEYWORDS or any(s.startswith(k) for k in ("合计", "总计", "小计", "汇总", "共计", "以上合计", "累计投入", "累计购买", "累计金额", "累计理财", "累计现金")):
+        return True
+    if re.fullmatch(r"(?:以上)?(?:合计|总计|小计|汇总|共计|累计)[：:（(]?[^）)]*[）)]?", s):
+        return True
+    return False
+
+
+def _strip_empty_columns(rows: List[List[str]]) -> List[List[str]]:
+    """剔除整张表中全为空白的幽灵列（如正海磁材等 PDF 表格合并单元格产生的空列），恢复跨页表对齐"""
+    if not rows:
+        return rows
+    ncols = max(len(r) for r in rows)
+    keep = [
+        ci for ci in range(ncols)
+        if any(ci < len(r) and clean_text(r[ci]) for r in rows)
+    ]
+    if not keep or len(keep) == ncols:
+        return rows
+    return [[r[ci] if ci < len(r) else "" for ci in keep] for r in rows]
 
 
 @dataclass
@@ -215,6 +249,8 @@ def _extract_tables_pymupdf(pdf_bytes: bytes) -> Tuple[str, List[ExtractedTable]
                     for row in raw_rows
                 ]
                 norm_rows = [r for r in norm_rows if any(cell != "" for cell in r)]
+                if len(norm_rows) >= 2 and _is_header_like_row(norm_rows[0]):
+                    norm_rows = _strip_empty_columns(norm_rows)
                 if not norm_rows:
                     continue
 
@@ -259,6 +295,8 @@ def _extract_tables_pdfplumber(pdf_bytes: bytes) -> List[ExtractedTable]:
                     for row in raw_rows
                 ]
                 norm_rows = [r for r in norm_rows if any(c != "" for c in r)]
+                if len(norm_rows) >= 2 and _is_header_like_row(norm_rows[0]):
+                    norm_rows = _strip_empty_columns(norm_rows)
                 if not norm_rows:
                     continue
                 above_crop = page.crop((0, max(0, tb.bbox[1] - 130), page.width, tb.bbox[1]))
@@ -299,7 +337,13 @@ def _map_header_columns(header_cells: List[str]) -> Dict[str, int]:
                 continue
             if field_name == "actual_income" and ("预计" in h or "预期" in h):
                 continue
-            if field_name == "amount" and any(k in h for k in ("收益", "赎回", "收回", "未到期", "余额", "逾期")):
+            if field_name == "amount" and any(k in h for k in ("收益", "赎回", "收回", "未到期", "逾期")):
+                continue
+            if field_name == "amount" and "余额" in h and not any(
+                k in h for k in ("购买金额", "认购金额", "投资金额", "委托金额", "理财金额", "产品金额", "存入金额", "投入金额")
+            ):
+                continue
+            if field_name == "is_redeemed" and ("金额" in h or "本金金额" in h):
                 continue
             if field_name == "yield_rate" and "实际" in h and "预期" not in h and "预计" not in h:
                 continue
@@ -309,6 +353,9 @@ def _map_header_columns(header_cells: List[str]) -> Dict[str, int]:
                 continue
             if field_name == "date_range" and any(k in h for k in ("起息", "到期", "到息", "开始", "结束", "起始", "终止")):
                 continue
+            if field_name == "redeem_amount" and "赎回" in h and "本金" in h:
+                mapping[field_name] = col_idx
+                break
             if any(k in h for k in keywords):
                 mapping[field_name] = col_idx
                 break
@@ -356,7 +403,10 @@ def _looks_like_split_header_tail(row: List[str]) -> bool:
         return False
     if any(re.search(r"20\d{2}|\d{3,}", c) for c in non_empty):
         return False
-    tail_tokens = ("称", "名称", "元）", "万元）", "（万元）", "（元）", "（%）", "率（%）", "收益率", "方向", "联交易", "为关联交易", "来源", "类型", "日期", "期限", "情况", "金额")
+    tail_tokens = (
+        "称", "名称", "元）", "万元）", "（万元）", "（元）", "（%）", "(万元)", "(元)", "(%)", "率（%）", "率(%)",
+        "收益率", "实际年", "方向", "联交易", "为关联交易", "来源", "类型", "日期", "期限", "情况", "金额", "赎回", "赎", "回",
+    )
     hits = sum(1 for c in non_empty if len(c) <= 10 and (any(t in c for t in tail_tokens) or len(c) <= 2))
     return hits >= max(1, len(non_empty) * 0.7)
 
@@ -396,7 +446,7 @@ def _looks_like_split_data_tail(prev_row: List[str], next_row: List[str], col_ma
             return False
         # 排除“合计”行
         first_ne = next((clean_text(c) for c in next_row if clean_text(c)), "")
-        if any(first_ne.startswith(k) for k in TOTAL_ROW_KEYWORDS):
+        if _is_total_row_label(first_ne):
             return False
         return True
 
@@ -461,12 +511,17 @@ def _merge_cross_page_tables(tables: List[ExtractedTable]) -> List[ExtractedTabl
         near_top = tb.y0 < 200
         no_new_section = (not tb.section_heading) or (tb.section_heading == prev.section_heading)
 
-        # 若因幽灵空白列导致列数不同但跨页表头一致，自动对齐列索引
+        # 若因幽灵空白列导致列数不同但跨页表头一致或去空列后列数一致，自动对齐列索引
         if not same_cols and adjacent_page and near_top and no_new_section:
             aligned = _align_rows_to_prev_header(prev.rows[0], tb_rows)
             if aligned:
                 tb_rows = aligned
                 same_cols = True
+            else:
+                stripped_tb = _strip_empty_columns(tb_rows)
+                if stripped_tb and len(stripped_tb[0]) == len(prev.rows[0]):
+                    tb_rows = stripped_tb
+                    same_cols = True
 
         # 特殊：2列 KV 竖表跨页续表（无新“事项X”标题）
         if len(tb_rows[0]) == 2 and same_cols and adjacent_page and near_top and no_new_section:
@@ -589,13 +644,20 @@ def _classify_table(
             return "ignore"
         return "special_report"
 
-    # 1. 强信号判断 12个月/历史滚动汇总表
-    if _is_summary_12m_context(section_heading, context_above):
+    # 1. 强信号判断 12个月/历史滚动汇总表（若章节明确为“本次赎回/本次购买/本次现金管理”则不误归为汇总表）
+    sec_ctx_raw = clean_text(f"{section_heading}{context_above[-45:]}")
+    is_explicit_current_sec = (
+        any(k in clean_text(section_heading) for k in ("本次赎回", "本次到期赎回", "本次购买", "本次现金管理", "本次委托理财", "本次使用", "本次认购", "本次理财"))
+        and not any(k in clean_text(section_heading) for k in ("十二个月", "12个月", "尚未到期", "已到期", "累计"))
+    )
+    if _is_summary_12m_context(section_heading, context_above) and not is_explicit_current_sec:
         return "summary_12m"
-    # 凡是含“是否赎回 / 到期状态 / 本金收回情况”或“未到期金额+赎回金额”的，均为滚动汇总表
-    if "is_redeemed" in col_map:
+    if any(re.search(p, clean_text(section_heading)) for p in (r"已到期.*(?:理财|现金管理|存款)", r"尚未到期.*(?:理财|现金管理|存款)")):
         return "summary_12m"
-    if "unredeemed" in col_map and ("redeem_amount" in col_map or "actual_income" in col_map):
+    # 凡是含“是否赎回 / 到期状态 / 本金收回情况”或“未到期金额+赎回金额”的，且非“本次赎回/本次购买”章节，为滚动汇总表
+    if "is_redeemed" in col_map and not is_explicit_current_sec:
+        return "summary_12m"
+    if "unredeemed" in col_map and ("redeem_amount" in col_map or "actual_income" in col_map) and not is_explicit_current_sec:
         return "summary_12m"
 
     # 2. 判断是否为本次到期赎回表（先剥离书名号内引用的历史公告标题，避免干扰本次章节判断）
@@ -641,173 +703,245 @@ def _try_parse_kv_table(
     table: ExtractedTable,
 ) -> List[Dict[str, Any]]:
     """
-    解析 2 列或 4 列的竖排键值对明细表（如森霸传感：签约方名称 | 招商证券股份有限公司 ...）
+    解析 2 列、4 列键值对明细表（如森霸传感、中鼎股份），以及 3+ 列竖排多产品对照表（如设研院：第0列为字段名，第1..N列为多笔产品）。
     """
     if not table.rows:
         return []
     ncols = len(table.rows[0])
-    if ncols not in (2, 4):
+    if ncols < 2 or ncols > 8:
         return []
 
-    kv: Dict[str, str] = {}
-    for row in table.rows:
-        pairs = [(row[0], row[1])] if ncols == 2 else [(row[0], row[1]), (row[2], row[3])]
-        for k_raw, v_raw in pairs:
-            k = clean_text(k_raw)
-            v = clean_keep_spaces(v_raw)
-            if not k or not v:
-                continue
-            kv[k] = v
-
-    if len(kv) < 4:
-        return []
-
-    # 排除募投/IPO概况表
-    if any(bad in "".join(kv.keys()) for bad in ("募集资金总额", "募集资金净额", "发行名称", "保荐机构")):
-        return []
-
-    def find_val(keywords: Tuple[str, ...], exclude: Tuple[str, ...] = ()) -> Tuple[str, str]:
-        for k, v in kv.items():
-            if exclude and any(ex in k for ex in exclude):
-                continue
-            if any(w in k for w in keywords):
-                return (k, v)
-        return ("", "")
-
-    _, inst_raw = find_val(("受托方", "受托人", "签约方", "发行机构", "银行", "合作机构", "管理人"))
-    _, prod_name = find_val(("产品名称", "理财产品名称", "投资产品"))
-    _, prod_type_raw = find_val(("产品类型", "收益类型", "产品品种"))
-    _, risk_raw = find_val(
-        ("产品风险等级", "产品风险评级", "内部风险评级", "风险等级", "风险评级", "风险评定", "风险水平", "风险级别", "产品风险"),
-        exclude=("提示", "控制", "措施", "防范", "分析", "评估", "管理"),
+    kv_key_hints = (
+        "受托方", "受托人", "签约方", "签约机构", "签约对象", "发行机构", "银行", "合作机构", "托管人", "管理人",
+        "产品名称", "理财产品名称", "产品类型", "收益类型", "认购金额", "购买金额", "投资金额", "委托金额", "产品金额",
+        "年化收益率", "预计年收益率", "预期年化", "起息日", "起始日", "委托认购日", "到期日", "终止日", "产品期限", "存续期限",
     )
-    amt_k, amt_raw = find_val(("认购金额", "购买金额", "投资金额", "委托金额", "产品金额", "金额", "本金", "赎回金额"))
-    _, curr_raw = find_val(("币种",))
-    _, rate_raw = find_val(("年化收益率", "预计年收益率", "预期年化", "收益率", "年化利率"))
-    _, start_raw = find_val(("起息日", "起算日", "起始日", "开始日", "购买日", "认购日", "成立日", "存入日", "生效日", "投资起始"))
-    _, end_raw = find_val(("到期日", "到息日", "终止日", "赎回日", "投资到期"))
-    _, range_raw = find_val(("起止日", "起止时间", "起息日至到期日", "起始日-产品到期日", "存续期间"))
-    _, term_raw = find_val(("产品期限", "存款期限", "投资期限", "理财期限", "存续期", "理财天数", "期限"))
-    _, fund_raw = find_val(("资金来源", "资金性质"))
-    inc_k, inc_raw = find_val(("实际收益", "获得收益", "已获收益", "实现收益", "投资收益"), exclude=("预计", "预期", "参考"))
-    _, entr_raw = find_val(("委托方", "购买方", "实施主体"))
 
-    if not inst_raw or not amt_raw:
-        return []
-    if any(k in amt_raw for k in ("不超过", "最高余额", "余额上限")):
-        return []
-    if any(k in inst_raw for k in ("大型商业银行", "股份制商业银行", "及其他金融机构", "合格专业机构")):
+    kv_list: List[Dict[str, str]] = []
+    if ncols == 2:
+        kv: Dict[str, str] = {}
+        for row in table.rows:
+            k = clean_text(row[0]) if len(row) > 0 else ""
+            v = clean_keep_spaces(row[1]) if len(row) > 1 else ""
+            if k and v:
+                kv[k] = v
+        if len(kv) >= 4:
+            kv_list.append(kv)
+    elif ncols == 4:
+        # 区分两种 4 列表格：
+        # A) 标准 2对 KV：[k1, v1, k2, v2]（第2列也含字段名关键词）
+        # B) 1列字段名 + 3笔产品列：[k, p1, p2, p3]（第0列含>=4个KV字段名且第2列不是字段名）
+        col0_hits = sum(1 for r in table.rows if len(r) > 0 and any(w in clean_text(r[0]) for w in kv_key_hints))
+        col2_hits = sum(1 for r in table.rows if len(r) > 2 and any(w in clean_text(r[2]) for w in kv_key_hints))
+        if col0_hits >= 4 and col2_hits <= 1:
+            for ci in range(1, ncols):
+                kv = {}
+                for row in table.rows:
+                    k = clean_text(row[0]) if len(row) > 0 else ""
+                    v = clean_keep_spaces(row[ci]) if ci < len(row) else ""
+                    if k and v:
+                        kv[k] = v
+                if len(kv) >= 4:
+                    kv_list.append(kv)
+        else:
+            kv = {}
+            for row in table.rows:
+                for k_raw, v_raw in ((row[0], row[1]), (row[2], row[3])):
+                    k = clean_text(k_raw)
+                    v = clean_keep_spaces(v_raw)
+                    if k and v:
+                        kv[k] = v
+            if len(kv) >= 4:
+                kv_list.append(kv)
+    else:
+        # 3 列或 5..8 列：仅当第 0 列是明显的 KV 字段名列（命中>=4个字段词）且首行不是常规横表表头时，按竖排多产品表解析
+        if _is_header_like_row(table.rows[0]):
+            return []
+        col0_hits = sum(1 for r in table.rows if len(r) > 0 and any(w in clean_text(r[0]) for w in kv_key_hints))
+        if col0_hits < 4:
+            return []
+        for ci in range(1, ncols):
+            kv = {}
+            for row in table.rows:
+                k = clean_text(row[0]) if len(row) > 0 else ""
+                v = clean_keep_spaces(row[ci]) if ci < len(row) else ""
+                if k and v:
+                    kv[k] = v
+            if len(kv) >= 4:
+                kv_list.append(kv)
+
+    if not kv_list:
         return []
 
-    amount_wan, currency = parse_amount_wan(amt_raw, f"{amt_k} {curr_raw}")
-    if amount_wan is None or amount_wan <= 0:
-        return []
+    is_kv_summary = _is_summary_12m_context(table.section_heading, table.context_above)
+    out_records: List[Dict[str, Any]] = []
+    dup_counter: Dict[str, int] = {}
 
-    inst_type, inst_main, branch_name = normalize_institution(inst_raw, full_text)
-    y_disp, y_min, y_max = parse_yield_rate(rate_raw)
-    s_disp, s_iso = "", ""
-    e_disp, e_iso = "", ""
-    # 若任一日期/期限字段里本身写的是完整日期区间（如 "2026年11月11日-2027年6月21日" 或 "2026.5.8-2026.5.31"），优先拆成起息日 + 到期日！
-    for cand_rng in (range_raw, start_raw, end_raw, term_raw):
-        if not cand_rng:
+    for kv in kv_list:
+        # 排除募投/IPO概况表
+        if any(bad in "".join(kv.keys()) for bad in ("募集资金总额", "募集资金净额", "发行名称", "保荐机构")):
             continue
-        r_s, r_e, r_e_iso, _ = parse_date_range(cand_rng)
-        if r_s and r_e_iso:
-            s_disp, s_iso = r_s, r_s
-            e_disp, e_iso = r_e, r_e_iso
-            if cand_rng == term_raw:
-                term_raw = ""
-            break
-    if not s_disp and start_raw:
-        s_disp, s_iso = parse_single_date(start_raw)
-    if not e_disp and end_raw:
-        e_disp, e_iso = parse_single_date(end_raw)
-    if not e_iso and term_raw:
-        base_dt = s_iso or ann.get("announce_date", "")
-        est = estimate_end_date(base_dt, term_raw)
-        if est:
-            e_iso = est
-            if not e_disp:
-                e_disp = f"{est}(按{term_raw}推算)" if s_iso else f"约{est}({term_raw})"
 
-    inc_not_matured = any(k in (inc_raw or "") for k in ("未到期", "尚未", "未赎回", "存续"))
-    income_wan = None if inc_not_matured else (parse_income_wan(inc_raw, inc_k, amount_wan) if inc_raw else None)
-    sec_ctx = clean_text(f"{table.section_heading}{table.context_above[-60:]}")
-    kv_buy_override = any(k in sec_ctx for k in ("本次购买", "继续购买", "继续进行", "基本情况", "购买了", "认购了"))
-    rec_type = (
-        "到期赎回"
-        if (income_wan is not None or (not kv_buy_override and any(re.search(h, clean_text(table.section_heading)) for h in REDEEM_SECTION_HINTS)))
-        else "本次新购"
-    )
-    # 日期一致性护栏：若到期日晚于公告日，除非是明确的提前赎回（有实际收益且持有>=15天或明确含“提前”），否则必为本次新购
-    ann_date_str = ann.get("announce_date", "")
-    if rec_type == "到期赎回" and (inc_not_matured or (e_iso and ann_date_str and e_iso > ann_date_str)):
-        is_early = False
-        if not inc_not_matured and income_wan is not None:
-            has_early_kw = "提前" in f"{ann.get('title', '')}{table.section_heading}{table.context_above}"
-            held_days = None
-            if s_iso and ann_date_str:
-                try:
-                    held_days = (
-                        datetime.strptime(ann_date_str, "%Y-%m-%d").date()
-                        - datetime.strptime(s_iso, "%Y-%m-%d").date()
-                    ).days
-                except ValueError:
-                    pass
-            if has_early_kw or (held_days is not None and held_days >= 15):
-                is_early = True
-        if not is_early:
-            rec_type = "本次新购"
-            if e_iso and ann_date_str and e_iso > ann_date_str:
-                income_wan = None
+        def find_val(keywords: Tuple[str, ...], exclude: Tuple[str, ...] = ()) -> Tuple[str, str]:
+            for k, v in kv.items():
+                if exclude and any(ex in k for ex in exclude):
+                    continue
+                if any(w in k for w in keywords):
+                    return (k, v)
+            return ("", "")
 
-    kv_prod_std = normalize_product_type(prod_name, prod_type_raw)
-    kv_fund_src = normalize_fund_source(fund_raw, ann.get("fund_source_hint", ""))
-    kv_risk_exp = parse_explicit_risk_level(risk_raw, allow_bare_words=True)
-    kv_risk_lvl = normalize_risk_level(
-        risk_raw, kv_prod_std, prod_type_raw, prod_name or prod_type_raw, inst_type, kv_fund_src
-    )
-    rec: Dict[str, Any] = {
-        "announcement_id": ann["announcement_id"],
-        "sec_code": ann["sec_code"],
-        "sec_name": ann["sec_name"],
-        "company_name": company_name,
-        "market": ann["market"],
-        "announce_date": ann["announce_date"],
-        "entrusting_party": entr_raw or company_name,
-        "record_type": rec_type,
-        "maturity_status": compute_maturity_status(rec_type, e_disp, e_iso, term_raw),
-        "institution_raw": inst_raw,
-        "institution_type": inst_type,
-        "institution_main": inst_main or inst_raw,
-        "branch_name": branch_name,
-        "product_name": prod_name or prod_type_raw,
-        "product_type": kv_prod_std,
-        "product_type_raw": prod_type_raw,
-        "risk_level": kv_risk_lvl,
-        "_risk_explicit": bool(kv_risk_exp),
-        "amount_wan": amount_wan,
-        "amount_raw": amt_raw,
-        "currency": currency,
-        "yield_rate_raw": y_disp,
-        "yield_min": y_min,
-        "yield_max": y_max,
-        "actual_income_wan": income_wan,
-        "actual_yield_pct": None,
-        "start_date": s_disp,
-        "end_date": e_disp or term_raw,
-        "end_date_iso": e_iso,
-        "term_raw": term_raw,
-        "fund_source": kv_fund_src,
-        "section_title": table.section_heading[:80] or "竖排明细表",
-        "pdf_url": ann["pdf_url"],
-        "ann_title": ann["title"],
-        "parse_method": f"{table.method}_kv",
-    }
-    rec["_dup_seq"] = 0
-    rec["fingerprint"] = make_fingerprint(rec)
-    rec.pop("_dup_seq", None)
-    return [rec]
+        _, inst_raw = find_val(("受托方", "受托人", "签约机构", "签约对象", "签约方", "发行机构", "银行", "合作机构", "托管人", "资产管理人", "管理人"))
+        _, prod_name = find_val(("产品名称", "理财产品名称", "投资产品"))
+        _, prod_type_raw = find_val(("产品类型", "收益类型", "产品品种"))
+        _, risk_raw = find_val(
+            ("产品风险等级", "产品风险评级", "内部风险评级", "风险等级", "风险评级", "风险评定", "风险水平", "风险级别", "产品风险"),
+            exclude=("提示", "控制", "措施", "防范", "分析", "评估", "管理"),
+        )
+        amt_k, amt_raw = find_val(("认购金额", "购买金额", "投资金额", "委托金额", "产品金额", "金额", "本金", "赎回金额"))
+        _, curr_raw = find_val(("币种",))
+        _, rate_raw = find_val(("年化收益率", "预计年收益率", "预期年化", "收益率", "年化利率"))
+        _, start_raw = find_val(("起息日", "起算日", "起始日", "起始时间", "开始日", "委托认购日", "购买日", "认购日", "成立日", "存入日", "生效日", "投资起始"))
+        _, end_raw = find_val(("到期日", "到息日", "终止日", "终止时间", "赎回日", "投资到期"))
+        _, range_raw = find_val(("起止日", "起止时间", "起息日至到期日", "起始日-产品到期日", "存续期间"))
+        _, term_raw = find_val(("产品期限", "产品存续期限", "存款期限", "投资期限", "理财期限", "存续期", "理财天数", "期限"))
+        _, fund_raw = find_val(("资金来源", "资金性质"))
+        inc_k, inc_raw = find_val(("实际收益", "实际损益", "获得收益", "已获收益", "实现收益", "投资收益", "理财收益"), exclude=("预计", "预期", "参考"))
+        _, entr_raw = find_val(("委托方", "购买方", "实施主体"))
+
+        # 若竖排明细表省略了受托方行（如中鼎股份：在表格上方段落写了签约银行），尝试从 context_above 提取受托机构
+        if not inst_raw and prod_name and amt_raw:
+            ctx_txt = clean_text(f"{table.context_above} {table.section_heading}")
+            ctx_inst_m = re.search(
+                r"(?:向|与|在|通过)([\u4e00-\u9fa5]{2,18}(?:银行|证券|理财|信托)(?:股份有限公司|有限责任公司|有限公司)?(?:[\u4e00-\u9fa5]{2,12}(?:分行|支行|营业部))?)",
+                ctx_txt,
+            ) or re.search(
+                r"([\u4e00-\u9fa5]{2,14}(?:银行|证券|理财|信托)(?:股份有限公司|有限责任公司|有限公司)?(?:[\u4e00-\u9fa5]{2,12}(?:分行|支行|营业部))?)",
+                ctx_txt,
+            )
+            if ctx_inst_m:
+                inst_raw = re.sub(r"^(?:本公司|公司|子公司|全资子公司|控股子公司)?(?:与|向|在|通过)", "", ctx_inst_m.group(1))
+
+        if not inst_raw or not amt_raw:
+            continue
+        if any(k in amt_raw for k in ("不超过", "最高余额", "余额上限")):
+            continue
+        if any(k in inst_raw for k in ("大型商业银行", "股份制商业银行", "及其他金融机构", "合格专业机构")):
+            continue
+
+        amount_wan, currency = parse_amount_wan(amt_raw, f"{amt_k} {curr_raw}")
+        if amount_wan is None or amount_wan <= 0:
+            continue
+
+        inst_type, inst_main, branch_name = normalize_institution(inst_raw, full_text)
+        y_disp, y_min, y_max = parse_yield_rate(rate_raw)
+        s_disp, s_iso = "", ""
+        e_disp, e_iso = "", ""
+        for cand_rng in (range_raw, start_raw, end_raw, term_raw):
+            if not cand_rng:
+                continue
+            r_s, r_e, r_e_iso, _ = parse_date_range(cand_rng)
+            if r_s and r_e_iso:
+                s_disp, s_iso = r_s, r_s
+                e_disp, e_iso = r_e, r_e_iso
+                if cand_rng == term_raw:
+                    term_raw = ""
+                break
+        if not s_disp and start_raw:
+            s_disp, s_iso = parse_single_date(start_raw)
+        if not e_disp and end_raw:
+            e_disp, e_iso = parse_single_date(end_raw)
+        if not e_iso and term_raw:
+            base_dt = s_iso or ann.get("announce_date", "")
+            est = estimate_end_date(base_dt, term_raw)
+            if est:
+                e_iso = est
+                if not e_disp:
+                    e_disp = f"{est}(按{term_raw}推算)" if s_iso else f"约{est}({term_raw})"
+
+        if is_kv_summary and e_iso and e_iso < "2025-01-01":
+            continue
+
+        inc_not_matured = any(k in (inc_raw or "") for k in ("未到期", "尚未", "未赎回", "存续"))
+        income_wan = None if inc_not_matured else (parse_income_wan(inc_raw, inc_k, amount_wan) if inc_raw else None)
+        sec_ctx = clean_text(f"{table.section_heading}{table.context_above[-60:]}")
+        kv_buy_override = any(k in sec_ctx for k in ("本次购买", "继续购买", "继续进行", "基本情况", "购买了", "认购了", "产品要素"))
+        rec_type = (
+            "到期赎回"
+            if (income_wan is not None or (not kv_buy_override and any(re.search(h, clean_text(table.section_heading)) for h in REDEEM_SECTION_HINTS)))
+            else "本次新购"
+        )
+        ann_date_str = ann.get("announce_date", "")
+        if rec_type == "到期赎回" and (inc_not_matured or (e_iso and ann_date_str and e_iso > ann_date_str)):
+            is_early = False
+            if not inc_not_matured and income_wan is not None:
+                has_early_kw = "提前" in f"{ann.get('title', '')}{table.section_heading}{table.context_above}"
+                held_days = None
+                if s_iso and ann_date_str:
+                    try:
+                        held_days = (
+                            datetime.strptime(ann_date_str, "%Y-%m-%d").date()
+                            - datetime.strptime(s_iso, "%Y-%m-%d").date()
+                        ).days
+                    except ValueError:
+                        pass
+                if has_early_kw or (held_days is not None and held_days >= 15):
+                    is_early = True
+            if not is_early:
+                rec_type = "本次新购"
+                if e_iso and ann_date_str and e_iso > ann_date_str:
+                    income_wan = None
+
+        kv_prod_std = normalize_product_type(prod_name, prod_type_raw)
+        kv_fund_src = normalize_fund_source(fund_raw, ann.get("fund_source_hint", ""))
+        kv_risk_exp = parse_explicit_risk_level(risk_raw, allow_bare_words=True)
+        kv_risk_lvl = normalize_risk_level(
+            risk_raw, kv_prod_std, prod_type_raw, prod_name or prod_type_raw, inst_type, kv_fund_src
+        )
+        rec: Dict[str, Any] = {
+            "announcement_id": ann["announcement_id"],
+            "sec_code": ann["sec_code"],
+            "sec_name": ann["sec_name"],
+            "company_name": company_name,
+            "market": ann["market"],
+            "announce_date": ann["announce_date"],
+            "entrusting_party": entr_raw or company_name,
+            "record_type": rec_type,
+            "maturity_status": compute_maturity_status(rec_type, e_disp, e_iso, term_raw),
+            "institution_raw": inst_raw,
+            "institution_type": inst_type,
+            "institution_main": inst_main or inst_raw,
+            "branch_name": branch_name,
+            "product_name": prod_name or prod_type_raw,
+            "product_type": kv_prod_std,
+            "product_type_raw": prod_type_raw,
+            "risk_level": kv_risk_lvl,
+            "_risk_explicit": bool(kv_risk_exp),
+            "amount_wan": amount_wan,
+            "amount_raw": amt_raw,
+            "currency": currency,
+            "yield_rate_raw": y_disp,
+            "yield_min": y_min,
+            "yield_max": y_max,
+            "actual_income_wan": income_wan,
+            "actual_yield_pct": None,
+            "start_date": s_disp,
+            "end_date": e_disp or term_raw,
+            "end_date_iso": e_iso,
+            "term_raw": term_raw,
+            "fund_source": kv_fund_src,
+            "section_title": table.section_heading[:80] or "竖排明细表",
+            "pdf_url": ann["pdf_url"],
+            "ann_title": ann["title"],
+            "parse_method": f"{table.method}_kv_summary12m" if is_kv_summary else f"{table.method}_kv",
+        }
+        base_k = f"{rec['record_type']}|{rec['institution_main']}|{rec['product_name']}|{rec['amount_wan']}|{rec['start_date']}|{rec['end_date']}"
+        dup_counter[base_k] = dup_counter.get(base_k, 0) + 1
+        rec["_dup_seq"] = dup_counter[base_k] - 1
+        rec["fingerprint"] = make_fingerprint(rec)
+        rec.pop("_dup_seq", None)
+        out_records.append(rec)
+
+    return out_records
 
 
 def _rows_to_records(
@@ -866,7 +1000,7 @@ def _rows_to_records(
         if not row_joined:
             continue
         first_non_empty = next((clean_text(c) for c in row if clean_text(c)), "")
-        if any(first_non_empty.startswith(k) or k in first_non_empty for k in TOTAL_ROW_KEYWORDS):
+        if _is_total_row_label(first_non_empty):
             continue
         if first_non_empty.startswith(("注：", "注:", "说明：", "备注：")):
             continue
@@ -915,6 +1049,10 @@ def _rows_to_records(
         range_raw = get_cell(row, "date_range")
         fund_raw = get_cell(row, "fund_source")
         redeemed_flag = get_cell(row, "is_redeemed")
+        if not redeemed_flag:
+            remark_val = get_cell(row, "remark")
+            if remark_val and any(k in remark_val for k in ("已赎回", "未到期", "尚未到期", "已到期", "全部收回", "已收回", "未赎回", "存续")):
+                redeemed_flag = remark_val
 
         if not (prod_name or amt_raw or inst_raw):
             continue
@@ -987,8 +1125,8 @@ def _rows_to_records(
                     term_raw = f"{term_raw}天"
 
         if not end_iso and term_raw:
-            base_dt = start_iso or ann.get("announce_date", "")
-            est_iso = estimate_end_date(base_dt, term_raw)
+            base_dt = start_iso or ("" if only_recent_window else ann.get("announce_date", ""))
+            est_iso = estimate_end_date(base_dt, term_raw) if base_dt else ""
             if est_iso:
                 end_iso = est_iso
                 if not end_disp:
@@ -1027,17 +1165,11 @@ def _rows_to_records(
             else:
                 row_rec_type = "本次新购"
         elif only_recent_window:
-            ann_dt = datetime.strptime(ann["announce_date"], "%Y-%m-%d").date()
-            in_window = False
-            for d_str in (start_iso, end_iso):
-                if d_str:
-                    try:
-                        d_obj = datetime.strptime(d_str, "%Y-%m-%d").date()
-                        if -35 <= (d_obj - ann_dt).days <= 7:
-                            in_window = True
-                    except ValueError:
-                        pass
-            if not in_window:
+            # 12个月/尚未到期/已到期滚动汇总表全量提取（仅剔除2025年以前已结束的纯历史旧交易及年度滚动累计汇总行，
+            # 跨公告重复由同公告回填 + db.py 跨公告智能去重兜底，绝不因35天窗口漏录前期未单独披露的真实交易！）
+            if end_iso and end_iso < "2025-01-01":
+                continue
+            if not end_iso and start_iso and start_iso < "2024-01-01":
                 continue
             # 过滤 12 个月滚动汇总表中的“年度累计发生额汇总行”（如跨度>=300天的国债逆回购/现金管理滚动汇总行）
             if start_iso and end_iso:
@@ -1053,12 +1185,17 @@ def _rows_to_records(
                         continue
                 except ValueError:
                     pass
-            if (
-                not row_not_matured
-                and (
-                    any(k in redeemed_flag for k in ("是", "已到期", "已赎回", "全部收回", "收回", "到期"))
-                    or actual_income_wan is not None
-                )
+            sec_s12 = clean_text(f"{table.section_heading}{table.context_above[-60:]}")
+            sec_is_matured = (
+                any(k in sec_s12 for k in ("已到期", "已赎回", "赎回的委托理财", "赎回的理财", "赎回情况"))
+                and not any(k in sec_s12 for k in ("尚未到期", "未到期"))
+            )
+            if row_not_matured:
+                row_rec_type = "本次新购"
+            elif (
+                sec_is_matured
+                or any(k in redeemed_flag for k in ("是", "已到期", "已赎回", "全部收回", "已收回", "收回", "到期"))
+                or actual_income_wan is not None
             ):
                 row_rec_type = "到期赎回"
             else:
@@ -1198,7 +1335,11 @@ def _rows_to_records(
             "section_title": table.section_heading[:80],
             "pdf_url": ann["pdf_url"],
             "ann_title": ann["title"],
-            "parse_method": f"{table.method}_special" if special_report else table.method,
+            "parse_method": (
+                f"{table.method}_special"
+                if special_report
+                else (f"{table.method}_summary12m" if only_recent_window else table.method)
+            ),
         }
 
         base_k = f"{rec['record_type']}|{rec['institution_main']}|{rec['product_name']}|{rec['amount_wan']}|{rec['start_date']}|{rec['end_date']}"
@@ -1733,8 +1874,14 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
         span_start = max(0, ms - 40)
         span_end = min(len(clean_body), me + 260)
         snippet = clean_body[span_start:span_end]
+        # 仅在当前句（以句号/分号为界）内检查额度/授权拦截词，避免上一段“上述额度可滚动使用。”误杀下一段“本次到期赎回”正文！
+        rel_pos = ms - span_start
+        sent_l = max(snippet.rfind("。", 0, rel_pos), snippet.rfind("；", 0, rel_pos))
+        sent_r_cand = [p for p in (snippet.find("。", rel_pos), snippet.find("；", rel_pos)) if p != -1]
+        sent_r = min(sent_r_cand) if sent_r_cand else len(snippet)
+        cur_sent = snippet[sent_l + 1 : sent_r]
         if any(
-            q in snippet[:120]
+            q in cur_sent
             for q in (
                 "不超过", "额度", "拟使用", "授权", "审议通过", "最高额",
                 "累计", "十二个月", "12个月", "截至本公告", "尚未到期", "未到期余额", "单日最高",
@@ -1768,10 +1915,14 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
         y_disp, y_min, y_max = parse_yield_rate(rate_m.group(1) if rate_m else "")
 
         s_m = re.search(r"(?:起息日|起始日|购买日|认购日)(?:为)?(20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?)", snippet)
-        e_m = re.search(r"(?:到期日|终止日|赎回日)(?:为)?(20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?)", snippet)
-        if s_m or e_m:
+        e_m = re.search(
+            r"(?:(?:到期日|终止日|赎回日)(?:为)?(20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?)|已于(20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?)(?:到期)?赎回)",
+            snippet,
+        )
+        e_m_val = (e_m.group(1) or e_m.group(2)) if e_m else ""
+        if s_m or e_m_val:
             s_disp, s_iso = parse_single_date(s_m.group(1)) if s_m else ("", "")
-            e_disp, e_iso = parse_single_date(e_m.group(1)) if e_m else ("", "")
+            e_disp, e_iso = parse_single_date(e_m_val) if e_m_val else ("", "")
         else:
             dates = re.findall(r"20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?", snippet)
             s_disp, s_iso = parse_single_date(dates[0]) if len(dates) >= 1 else ("", "")
@@ -1785,7 +1936,7 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
         inc_m = re.search(r"(?:实际收益|获得收益|获得理财收益|理财收益|投资收益|利息)[^\d]{0,8}([\d,.]+)\s*(万元|元)", snippet)
         income_wan = parse_income_wan(f"{inc_m.group(1)}{inc_m.group(2)}", "", amount_wan) if inc_m else None
 
-        is_redeem = any(k in snippet for k in ("已赎回", "到期赎回", "到期收回", "到期兑付", "已收回本金")) or (income_wan is not None) or (ann.get("ann_category") == "到期赎回")
+        is_redeem = any(k in snippet for k in ("已赎回", "到期赎回", "到期收回", "到期兑付", "已收回本金", "收回本金", "赎回，收回")) or (income_wan is not None) or (ann.get("ann_category") == "到期赎回")
         rec_type = "到期赎回" if is_redeem else "本次新购"
         inst_type, inst_main, branch_name = normalize_institution(inst_raw, full_text)
         sn_pt = normalize_product_type(prod_name, "")
@@ -1859,6 +2010,133 @@ def _looks_like_quota_only(title: str, full_text: str) -> bool:
     return quota_signals >= 3
 
 
+def _merge_and_enrich_summary_records(
+    primary_records: List[Dict[str, Any]],
+    summary_records: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """
+    将同公告内“尚未到期 / 已到期 / 前十二个月”明细表（summary_records）与常规“本次新购 / 本次赎回”表（primary_records）融合：
+      1) 若某笔 summary 记录与 primary 记录为同笔交易（同机构或未披露、同金额±0.05、同交易类型、日期/产品名相容），
+         执行 1对1 匹配回填：补齐精确起息日、用精确到期日覆盖“约/推算”到期日、补齐支行与实际收益，不重复输出；
+      2) 其余未在 primary 出现过的历史/未到期/已到期真实交易全部保留输出（标记 _summary12m），
+         交由 db.py 跨公告智能去重与回填引擎统一入库，彻底消除按10%门槛披露造成的漏录！
+    """
+    if not summary_records:
+        return primary_records
+
+    used_primary = set()
+    extras: List[Dict[str, Any]] = []
+
+    def _dates_compatible(p_rec: Dict[str, Any], s_rec: Dict[str, Any]) -> bool:
+        ps, pe = (p_rec.get("start_date") or "").strip(), (p_rec.get("end_date_iso") or "").strip()
+        ss, se = (s_rec.get("start_date") or "").strip(), (s_rec.get("end_date_iso") or "").strip()
+        p_est = (p_rec.get("end_date") or "").startswith("约") or ("推算" in (p_rec.get("end_date") or ""))
+        if ps and ss:
+            try:
+                if abs((datetime.strptime(ps, "%Y-%m-%d").date() - datetime.strptime(ss, "%Y-%m-%d").date()).days) > 5:
+                    return False
+            except ValueError:
+                if ps != ss:
+                    return False
+        if pe and se:
+            try:
+                diff = abs((datetime.strptime(pe, "%Y-%m-%d").date() - datetime.strptime(se, "%Y-%m-%d").date()).days)
+                tol = 10 if p_est else 5
+                if diff > tol:
+                    return False
+            except ValueError:
+                if pe != se:
+                    return False
+        return True
+
+    for srec in summary_records:
+        s_amt = srec.get("amount_wan")
+        s_inst = clean_text(srec.get("institution_main") or "")
+        s_prod = clean_text(srec.get("product_name") or "")
+        s_type = srec.get("record_type") or ""
+
+        best_idx = -1
+        best_score = -1
+        for i, prec in enumerate(primary_records):
+            if i in used_primary:
+                continue
+            if prec.get("record_type") != s_type:
+                continue
+            p_amt = prec.get("amount_wan")
+            if p_amt is None or s_amt is None or abs(float(p_amt) - float(s_amt)) > 0.05:
+                continue
+            p_inst = clean_text(prec.get("institution_main") or "")
+            if p_inst and s_inst and p_inst != "未披露" and s_inst != "未披露" and p_inst != s_inst:
+                continue
+            if not _dates_compatible(prec, srec):
+                continue
+
+            score = 10
+            p_prod = clean_text(prec.get("product_name") or "")
+            if p_prod and s_prod:
+                if p_prod == s_prod:
+                    score += 50
+                elif p_prod[:8] == s_prod[:8] or (p_prod in s_prod) or (s_prod in p_prod):
+                    score += 30
+            if (prec.get("branch_name") or "") == (srec.get("branch_name") or ""):
+                score += 10
+            if score > best_score:
+                best_score = score
+                best_idx = i
+
+        if best_idx >= 0:
+            used_primary.add(best_idx)
+            prec = primary_records[best_idx]
+            changed = False
+            # 回填精确起息日
+            if not (prec.get("start_date") or "").strip() and (srec.get("start_date") or "").strip():
+                prec["start_date"] = srec["start_date"]
+                changed = True
+            # 用精确到期日覆盖空值或“约/推算”到期日
+            p_end_disp = prec.get("end_date") or ""
+            s_end_iso = (srec.get("end_date_iso") or "").strip()
+            s_end_disp = srec.get("end_date") or ""
+            s_is_exact = bool(s_end_iso) and not (s_end_disp.startswith("约") or "推算" in s_end_disp)
+            p_is_est = (not p_end_disp) or p_end_disp.startswith("约") or ("推算" in p_end_disp)
+            if s_is_exact and p_is_est:
+                prec["end_date"] = s_end_iso
+                prec["end_date_iso"] = s_end_iso
+                changed = True
+            # 回填更细的分支行/机构/收益率/实际收益
+            if (not prec.get("branch_name") or prec["branch_name"] == "未披露") and srec.get("branch_name") and srec["branch_name"] != "未披露":
+                prec["branch_name"] = srec["branch_name"]
+                changed = True
+            if (not prec.get("institution_main") or prec["institution_main"] == "未披露") and srec.get("institution_main") and srec["institution_main"] != "未披露":
+                prec["institution_main"] = srec["institution_main"]
+                prec["institution_type"] = srec.get("institution_type") or prec.get("institution_type")
+                changed = True
+            if not prec.get("yield_rate_raw") and srec.get("yield_rate_raw"):
+                prec["yield_rate_raw"] = srec["yield_rate_raw"]
+                prec["yield_min"] = srec.get("yield_min")
+                prec["yield_max"] = srec.get("yield_max")
+                changed = True
+            if prec.get("actual_income_wan") is None and srec.get("actual_income_wan") is not None:
+                prec["actual_income_wan"] = srec["actual_income_wan"]
+                changed = True
+            if changed:
+                prec["maturity_status"] = compute_maturity_status(
+                    prec["record_type"], prec.get("end_date") or "", prec.get("end_date_iso") or "", prec.get("term_raw") or ""
+                )
+        else:
+            extras.append(srec)
+
+    combined = list(primary_records) + extras
+    # 统一刷新指纹（确保同公告内多笔同字段分笔合同序号唯一）
+    dup_counter: Dict[str, int] = {}
+    for rec in combined:
+        base_k = f"{rec['record_type']}|{rec['institution_main']}|{rec['product_name']}|{rec['amount_wan']}|{rec['start_date']}|{rec['end_date']}"
+        dup_counter[base_k] = dup_counter.get(base_k, 0) + 1
+        rec["_dup_seq"] = dup_counter[base_k] - 1
+        rec["fingerprint"] = make_fingerprint(rec)
+        rec.pop("_dup_seq", None)
+    return combined
+
+
 def parse_pdf_announcement(
     ann: Dict[str, Any], pdf_bytes: bytes, llm_fallback_fn=None
 ) -> Tuple[str, str, str, List[Dict[str, Any]]]:
@@ -1887,13 +2165,17 @@ def parse_pdf_announcement(
         merged = _merge_cross_page_tables(tables)
         extracted: List[Dict[str, Any]] = []
         summary_tables: List[Tuple[ExtractedTable, List[str], List[List[str]], Dict[str, int]]] = []
+        kv_summary_recs: List[Dict[str, Any]] = []
 
         for tb in merged:
-            # 优先识别 2列 / 4列 竖排键值对明细表（如森霸传感）；专项报告不含竖排交易单，跳过防误匹配对照表
-            if not is_special_report and tb.rows and len(tb.rows[0]) in (2, 4):
+            # 优先识别 2..8 列竖排键值对/多产品对照表（如森霸传感、中鼎股份、设研院）；专项报告跳过防误匹配对照表
+            if not is_special_report and tb.rows and 2 <= len(tb.rows[0]) <= 8:
                 kv_recs = _try_parse_kv_table(ann, company_name, full_text, tb)
                 if kv_recs:
-                    extracted.extend(kv_recs)
+                    if str(kv_recs[0].get("parse_method") or "").endswith("_summary12m"):
+                        kv_summary_recs.extend(kv_recs)
+                    else:
+                        extracted.extend(kv_recs)
                     continue
 
             header, body_rows = _prepare_table_header_and_body(tb.rows)
@@ -1918,19 +2200,26 @@ def parse_pdf_announcement(
             recs = _rows_to_records(ann, company_name, full_text, tb, header, body_rows, col_map, rec_type)
             extracted.extend(recs)
 
-        # 若整份公告没抓到常规新购/赎回表：
-        # 先尝试正文语义提取（如 600713 南京医药：正文写赎回，下面附12个月按类型汇总表）
-        if not extracted and summary_tables:
+        # 解析所有 尚未到期 / 已到期 / 前十二个月 明细表：
+        # 1) 同公告内与本次新购/赎回匹配上的，回填精确起止日/支行/收益且不重复；
+        # 2) 未在本次表出现的历史/未到期/已到期真实交易，作为 _summary12m 输出并交由 db.py 跨公告智能去重入库！
+        summary_recs: List[Dict[str, Any]] = list(kv_summary_recs)
+        for tb, header, body_rows, col_map in summary_tables:
+            s_recs = _rows_to_records(
+                ann, company_name, full_text, tb, header, body_rows, col_map, "本次新购", only_recent_window=True
+            )
+            summary_recs.extend(s_recs)
+
+        if not extracted and summary_recs:
+            # 若无本次新购/赎回表（如南京医药正文写赎回+底部12个月表），先试正文提取，再与 summary_recs 融合
             prose_first = _extract_from_prose(ann, company_name, full_text)
             if prose_first:
-                return prose_first
-            for tb, header, body_rows, col_map in summary_tables:
-                recs = _rows_to_records(
-                    ann, company_name, full_text, tb, header, body_rows, col_map, "本次新购", only_recent_window=True
-                )
-                extracted.extend(recs)
+                extracted = prose_first
 
-        # 若常规新购记录缺少起息日或到期日为推算值，尝试用同公告「合同主要条款」竖表/正文回填精确日期
+        if summary_recs:
+            extracted = _merge_and_enrich_summary_records(extracted, summary_recs)
+
+        # 若常规新购记录缺少起息日或到期日为推算值，尝试用同公告「合同主要条款」竖表/正文回填精确日期与风险级别
         if extracted and not is_special_report:
             _enrich_records_from_contract_clauses(extracted, merged, full_text)
 

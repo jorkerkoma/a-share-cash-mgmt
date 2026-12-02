@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.config import DB_PATH
-from app.normalizer import RISK_LEVEL_ORDER, normalize_risk_level
+from app.normalizer import RISK_LEVEL_ORDER, compute_maturity_status, normalize_risk_level
 
 
 def init_db(db_path: Path = DB_PATH) -> None:
@@ -124,6 +124,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_city ON records(city)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_risk_level ON records(risk_level)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_reconcile ON records(sec_code, record_type, institution_main)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_records_sec_amt ON records(sec_code, amount_wan)")
 
 
 @contextmanager
@@ -174,13 +175,107 @@ def upsert_announcement(conn: sqlite3.Connection, ann: Dict[str, Any]) -> None:
     )
 
 
+def _iso_days_diff(d1: str, d2: str) -> Optional[int]:
+    if not d1 or not d2 or len(d1) < 10 or len(d2) < 10:
+        return None
+    try:
+        return abs((datetime.strptime(d1[:10], "%Y-%m-%d").date() - datetime.strptime(d2[:10], "%Y-%m-%d").date()).days)
+    except ValueError:
+        return None
+
+
+def _is_estimated_date_disp(disp: str) -> bool:
+    s = (disp or "").strip()
+    return (not s) or s.startswith("约") or ("推算" in s)
+
+
+def _dates_match_cross_ann(
+    s1: str, e1_iso: str, e1_disp: str,
+    s2: str, e2_iso: str, e2_disp: str,
+) -> bool:
+    s1, e1_iso, s2, e2_iso = (s1 or "").strip(), (e1_iso or "").strip(), (s2 or "").strip(), (e2_iso or "").strip()
+    est1 = _is_estimated_date_disp(e1_disp)
+    est2 = _is_estimated_date_disp(e2_disp)
+
+    # 1. 若双方均有起息日，起息日必须接近（±2天）且若双方均有精确到期日也须接近（±3天）
+    if s1 and s2:
+        ds = _iso_days_diff(s1, s2)
+        if ds is None or ds > 2:
+            return False
+        if e1_iso and e2_iso and not est1 and not est2:
+            de = _iso_days_diff(e1_iso, e2_iso)
+            if de is not None and de > 3:
+                return False
+        return True
+
+    # 2. 若至少一方缺起息日，依赖到期日比对：双方均精确则±2天；任一方为“约/推算”到期日则放宽至±10天
+    if e1_iso and e2_iso:
+        de = _iso_days_diff(e1_iso, e2_iso)
+        if de is None:
+            return False
+        tol = 10 if (est1 or est2) else 2
+        return de <= tol
+
+    # 3. 均无精确日期且均为无固定期限/开放式，仅当 start_date 相同才算同笔（上面步骤1已处理），否则不误合并
+    return False
+
+
+def _enrich_existing_row(conn: sqlite3.Connection, target: sqlite3.Row, rec: Dict[str, Any]) -> None:
+    """用更完整的字段回填库内已有同笔记录（补齐精确起息日、用精确到期日覆盖推算日、补齐分支行/机构/收益率/实际收益）"""
+    updates: Dict[str, Any] = {}
+    t_start = (target["start_date"] or "").strip()
+    r_start = (rec.get("start_date") or "").strip()
+    if not t_start and r_start:
+        updates["start_date"] = r_start
+
+    t_end_disp = (target["end_date"] or "").strip()
+    t_end_iso = (target["end_date_iso"] or "").strip()
+    r_end_disp = (rec.get("end_date") or "").strip()
+    r_end_iso = (rec.get("end_date_iso") or "").strip()
+    if r_end_iso and not _is_estimated_date_disp(r_end_disp) and _is_estimated_date_disp(t_end_disp):
+        updates["end_date"] = r_end_iso
+        updates["end_date_iso"] = r_end_iso
+
+    br = (rec.get("branch_name") or "").strip()
+    if br and br != "未披露" and (not target["branch_name"] or target["branch_name"] == "未披露"):
+        updates["branch_name"] = br
+
+    inst = (rec.get("institution_main") or "").strip()
+    if inst and inst != "未披露" and (not target["institution_main"] or target["institution_main"] == "未披露"):
+        updates["institution_main"] = inst
+        updates["institution_type"] = rec.get("institution_type") or "其他"
+
+    if not (target["yield_rate_raw"] or "").strip() and (rec.get("yield_rate_raw") or "").strip():
+        updates["yield_rate_raw"] = rec["yield_rate_raw"]
+        updates["yield_min"] = rec.get("yield_min")
+        updates["yield_max"] = rec.get("yield_max")
+
+    if target["record_type"] == rec.get("record_type") and target["actual_income_wan"] is None and rec.get("actual_income_wan") is not None:
+        updates["actual_income_wan"] = rec["actual_income_wan"]
+
+    if not (target["risk_level"] or "").strip() or target["risk_level"] == "未披露":
+        if rec.get("risk_level") and rec["risk_level"] != "未披露":
+            updates["risk_level"] = rec["risk_level"]
+
+    if updates:
+        new_end_disp = updates.get("end_date", t_end_disp)
+        new_end_iso = updates.get("end_date_iso", t_end_iso)
+        if "end_date" in updates or "end_date_iso" in updates:
+            updates["maturity_status"] = compute_maturity_status(
+                target["record_type"], new_end_disp, new_end_iso, target["term_raw"] or ""
+            )
+        set_clause = ", ".join(f"{k} = ?" for k in updates.keys())
+        conn.execute(f"UPDATE records SET {set_clause} WHERE id = ?", [*updates.values(), target["id"]])
+
+
 def replace_announcement_records(
     conn: sqlite3.Connection, announcement_id: str, records: List[Dict[str, Any]]
 ) -> int:
     conn.execute("DELETE FROM records WHERE announcement_id = ?", (announcement_id,))
     inserted = 0
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    special_seen: Dict[Tuple[str, float, str, str], int] = {}
+    used_target_ids: set = set()
+    used_buy_enrich_ids: set = set()
 
     for rec in records:
         rec = dict(rec)
@@ -195,62 +290,113 @@ def replace_announcement_records(
                 rec.get("fund_source") or "",
             )
 
-        # 专项报告跨公告智能去重：若临时进展公告或更早专项报告已入库同笔交易，则不重复插入，并顺带补齐更细的分支行名称
-        if str(rec.get("parse_method") or "").endswith("_special"):
-            sec_code = rec.get("sec_code") or ""
-            amt = rec.get("amount_wan")
-            s_dt = (rec.get("start_date") or "").strip()
-            e_dt = (rec.get("end_date_iso") or "").strip()
-            inst = (rec.get("institution_main") or "").strip()
-            br = (rec.get("branch_name") or "").strip()
-            if sec_code and amt is not None and (s_dt or e_dt):
-                date_conds = []
-                date_params: List[Any] = []
-                if s_dt and e_dt:
-                    date_conds.append(
-                        "((start_date = ? AND (end_date_iso = '' OR end_date_iso IS NULL OR end_date_iso = ?)) "
-                        "OR (end_date_iso = ? AND (start_date = '' OR start_date IS NULL OR start_date = ?)))"
+        pm = str(rec.get("parse_method") or "")
+        is_special = pm.endswith("_special")
+        is_summary = pm.endswith("_summary12m") or pm == "prose_regex"
+        sec_code = rec.get("sec_code") or ""
+        amt = rec.get("amount_wan")
+        s_dt = (rec.get("start_date") or "").strip()
+        e_dt = (rec.get("end_date_iso") or "").strip()
+        e_disp = (rec.get("end_date") or "").strip()
+        inst = (rec.get("institution_main") or "").strip()
+        rec_type = rec.get("record_type") or "本次新购"
+
+        if sec_code and amt is not None:
+            candidates = conn.execute(
+                """
+                SELECT id, announcement_id, record_type, institution_main, institution_type, branch_name,
+                       product_name, start_date, end_date, end_date_iso, term_raw,
+                       yield_rate_raw, yield_min, yield_max, actual_income_wan, risk_level, parse_method
+                FROM records
+                WHERE announcement_id != ?
+                  AND sec_code = ?
+                  AND ABS(amount_wan - ?) <= 0.05
+                  AND (
+                      institution_main = ?
+                      OR institution_main IS NULL OR institution_main IN ('', '未披露')
+                      OR ? IN ('', '未披露')
+                  )
+                ORDER BY id ASC
+                """,
+                (announcement_id, sec_code, float(amt), inst, inst),
+            ).fetchall()
+
+            def _is_same_deal(cand: sqlite3.Row) -> bool:
+                if s_dt or e_dt:
+                    return _dates_match_cross_ann(
+                        s_dt, e_dt, e_disp,
+                        cand["start_date"], cand["end_date_iso"], cand["end_date"],
                     )
-                    date_params.extend([s_dt, e_dt, e_dt, s_dt])
-                elif s_dt:
-                    date_conds.append("start_date = ?")
-                    date_params.append(s_dt)
-                else:
-                    date_conds.append("end_date_iso = ?")
-                    date_params.append(e_dt)
+                # 无起止日期的12个月汇总行（如仅披露签约方+金额+期限+实际收益）：按实际收益或期限+产品名精确判重
+                r_inc = rec.get("actual_income_wan")
+                c_inc = cand["actual_income_wan"]
+                if r_inc is not None and c_inc is not None and abs(float(r_inc) - float(c_inc)) <= 0.05:
+                    return True
+                r_term = (rec.get("term_raw") or "").strip()
+                c_term = (cand["term_raw"] or "").strip()
+                if r_term and c_term and r_term == c_term and (rec.get("product_name") or "") == (cand["product_name"] or ""):
+                    return True
+                return False
 
-                matches = conn.execute(
-                    f"""
-                    SELECT id, institution_main, branch_name
-                    FROM records
-                    WHERE announcement_id != ?
-                      AND sec_code = ?
-                      AND ABS(amount_wan - ?) <= 0.05
-                      AND ({' AND '.join(date_conds)})
-                      AND (
-                          institution_main = ?
-                          OR institution_main IS NULL OR institution_main IN ('', '未披露')
-                          OR ? IN ('', '未披露')
-                      )
-                    """,
-                    [announcement_id, sec_code, float(amt), *date_params, inst, inst],
-                ).fetchall()
+            if is_special or is_summary:
+                # 1) 专项报告：跨任意交易类型去重；12个月/尚未到期/已到期滚动表：按同交易类型去重（新购对新购、赎回对赎回）
+                matched_target = None
+                for cand in candidates:
+                    if cand["id"] in used_target_ids:
+                        continue
+                    if is_summary and cand["record_type"] != rec_type:
+                        continue
+                    if _is_same_deal(cand):
+                        matched_target = cand
+                        break
 
-                bucket = (sec_code, round(float(amt), 1), s_dt, e_dt)
-                seen_idx = special_seen.get(bucket, 0)
-                special_seen[bucket] = seen_idx + 1
-
-                if seen_idx < len(matches):
-                    # 已有同笔记录：若专项报告提供了具体支行而库内为“未披露”，顺手丰富支行信息
-                    target = matches[seen_idx]
-                    if br and br != "未披露" and (not target["branch_name"] or target["branch_name"] == "未披露"):
-                        conn.execute("UPDATE records SET branch_name = ? WHERE id = ?", (br, target["id"]))
-                    if inst and inst != "未披露" and (not target["institution_main"] or target["institution_main"] == "未披露"):
-                        conn.execute(
-                            "UPDATE records SET institution_main = ?, institution_type = ? WHERE id = ?",
-                            (inst, rec.get("institution_type") or "其他", target["id"]),
-                        )
+                if matched_target is not None:
+                    used_target_ids.add(matched_target["id"])
+                    _enrich_existing_row(conn, matched_target, rec)
                     continue
+
+                # 2) 若是滚动表的“到期赎回”记录，即使库内尚无“到期赎回”，也顺手回填对应“本次新购”缺失的精确起止日/支行
+                if is_summary and rec_type == "到期赎回" and (s_dt or e_dt):
+                    for cand in candidates:
+                        if cand["id"] in used_buy_enrich_ids or cand["record_type"] != "本次新购":
+                            continue
+                        if _dates_match_cross_ann(
+                            s_dt, e_dt, e_disp,
+                            cand["start_date"], cand["end_date_iso"], cand["end_date"],
+                        ):
+                            used_buy_enrich_ids.add(cand["id"])
+                            _enrich_existing_row(conn, cand, rec)
+                            break
+            elif s_dt or e_dt:
+                # 3) 若主公告（非滚动/非专项）入库时，库内已有其他公告通过 _summary12m 或 _special 提前录入了同笔同类型交易：
+                #    吸收其精确日期/支行后替换之，确保主交易优先归属到原始首发的进展公告且零重复！
+                for cand in candidates:
+                    if cand["id"] in used_target_ids:
+                        continue
+                    cpm = str(cand["parse_method"] or "")
+                    if not (cpm.endswith("_summary12m") or cpm.endswith("_special")):
+                        continue
+                    if cand["record_type"] != rec_type:
+                        continue
+                    if _dates_match_cross_ann(
+                        s_dt, e_dt, e_disp,
+                        cand["start_date"], cand["end_date_iso"], cand["end_date"],
+                    ):
+                        if not s_dt and (cand["start_date"] or "").strip():
+                            rec["start_date"] = cand["start_date"]
+                        if (cand["end_date_iso"] or "").strip() and not _is_estimated_date_disp(cand["end_date"]) and _is_estimated_date_disp(e_disp):
+                            rec["end_date"] = cand["end_date_iso"]
+                            rec["end_date_iso"] = cand["end_date_iso"]
+                            rec["maturity_status"] = compute_maturity_status(
+                                rec_type, rec["end_date"], rec["end_date_iso"], rec.get("term_raw") or ""
+                            )
+                        if (not rec.get("branch_name") or rec["branch_name"] == "未披露") and cand["branch_name"] and cand["branch_name"] != "未披露":
+                            rec["branch_name"] = cand["branch_name"]
+                        if rec.get("actual_income_wan") is None and cand["actual_income_wan"] is not None:
+                            rec["actual_income_wan"] = cand["actual_income_wan"]
+                        conn.execute("DELETE FROM records WHERE id = ?", (cand["id"],))
+                        used_target_ids.add(cand["id"])
+                        break
 
         try:
             cur = conn.execute(

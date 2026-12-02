@@ -62,19 +62,20 @@ SKIP_TITLE_KEYWORDS = (
     "召开",
     "会议通知",
     "取消",
-    "补充确认",
 )
 
-# 强正向词：若标题含这些词，即使出现“补充确认”也应保留检查
+# 强正向词：若标题含这些词，即使出现“额度/增加/调整”或“关联交易/对外投资”也应保留检查
 POSITIVE_TITLE_KEYWORDS = (
     "进展",
     "赎回",
     "到期",
     "收回",
     "兑付",
+    "转让",
     "购买",
     "认购",
     "实施",
+    "补充确认",
     "理财产品",
     "结构性存款",
     "大额存单",
@@ -153,17 +154,43 @@ def classify_title(title: str) -> Tuple[bool, str, str]:
     # 必须和理财/现金管理相关（防止搜到无关公告）
     if not any(
         k in clean_t
-        for k in ("现金管理", "委托理财", "理财产品", "结构性存款", "大额存单", "收益凭证", "闲置资金")
+        for k in (
+            "现金管理", "委托理财", "理财产品", "购买理财", "投资理财", "银行理财", "现金理财",
+            "结构性存款", "大额存单", "收益凭证", "国债逆回购", "协定存款", "定期存款", "通知存款",
+            "闲置资金", "闲置自有资金", "闲置募集资金", "闲置超募资金",
+        )
     ):
         return (False, "非交易过滤", fund_hint)
 
     # 券商核查意见/制度/专户协议等直接过滤
+    hard_skip_words = (
+        "核查意见", "独立意见", "法律意见书", "管理制度", "管理办法", "内控制度", "议事规则",
+        "董事会决议", "监事会决议", "股东大会决议", "股东会决议", "三方监管协议", "四方监管协议",
+        "问询函", "监管函", "关注函", "年度报告", "半年度报告", "季度报告", "鉴证报告", "审计报告",
+        "上市公告书", "招股说明书", "发行公告", "独立财务顾问", "保荐机构", "持续督导",
+        "召开", "会议通知", "取消",
+    )
+    if any(bad in clean_t for bad in hard_skip_words):
+        return (False, "非交易过滤", fund_hint)
+
     if any(bad in clean_t for bad in SKIP_TITLE_KEYWORDS):
-        # 特殊放行：例如“关于使用闲置资金购买理财产品暨关联交易的进展公告”
-        if not ("进展" in clean_t or ("赎回" in clean_t and "核查意见" not in clean_t and "决议" not in clean_t)):
+        # 放行真正可能含交易明细的复合标题：
+        # 1) 含进展/赎回/到期/补充确认/转让；
+        # 2) 开立专户的同时开展现金管理/购买理财；
+        # 3) 关联交易/对外投资/提示性公告但标题明确涉及现金管理/委托理财/购买理财/大额存单/结构性存款/国债逆回购
+        allow_compound = (
+            any(k in clean_t for k in ("进展", "赎回", "到期", "补充确认", "转让"))
+            or any(k in clean_t for k in ("并使用", "并进行现金管理", "并购买", "并开展"))
+            or (
+                any(k in clean_t for k in ("关联交易", "对外投资", "提示性公告"))
+                and any(k in clean_t for k in ("现金管理", "委托理财", "理财产品", "购买理财", "结构性存款", "大额存单", "收益凭证", "国债逆回购"))
+                and not any(k in clean_t for k in ("注销", "销户", "专用结算账户", "募集资金专户"))
+            )
+        )
+        if not allow_compound:
             return (False, "非交易过滤", fund_hint)
 
-    # 明显仅修改额度且不含进展/购买/赎回
+    # 明显仅修改额度且不含进展/购买/赎回/补充确认
     has_pos = any(k in clean_t for k in POSITIVE_TITLE_KEYWORDS)
     if not has_pos and any(q in clean_t for q in ("增加", "提高", "调整", "变更", "额度")):
         return (False, "额度授权", fund_hint)
@@ -211,7 +238,7 @@ def fetch_announcement_list(
     sess = session or create_cninfo_session()
     seen: Dict[str, Dict] = {}
 
-    base_chunks = _date_chunks(date_from, date_to, chunk_days=15)
+    base_chunks = _date_chunks(date_from, date_to, chunk_days=31)
     for kw in keywords:
         pending_chunks = list(base_chunks)
         while pending_chunks:
@@ -336,28 +363,28 @@ def fetch_announcement_list(
 
 def download_pdf_bytes(adjunct_url: str, session: Optional[requests.Session] = None) -> bytes:
     """
-    在线流式下载 PDF 到内存 bytes（不写盘）。优先 http 提速，失败切 https 或切换代理。
+    在线流式下载 PDF 到内存 bytes（不写盘）。优先 https 稳定直连，失败再试 http 或切换代理。
     """
     adj = adjunct_url.lstrip("/")
     urls = [
-        f"http://static.cninfo.com.cn/{adj}",
         f"https://static.cninfo.com.cn/{adj}",
+        f"http://static.cninfo.com.cn/{adj}",
     ]
     sess = session or create_cninfo_session()
     last_err = None
     for idx, url in enumerate(urls):
         for attempt in range(2):
             try:
-                r = sess.get(url, timeout=REQUEST_TIMEOUT)
+                r = sess.get(url, timeout=(6, 14))
                 if r.status_code == 200 and r.content[:4] == b"%PDF":
                     return r.content
                 last_err = RuntimeError(f"HTTP {r.status_code}, len={len(r.content)}")
             except Exception as e:
                 last_err = e
-                time.sleep(0.5 * (attempt + 1))
+                time.sleep(0.4 * (attempt + 1))
     # 兜底切换代理再试一次
     alt_sess = create_cninfo_session(direct=not (not sess.trust_env))
-    r = alt_sess.get(urls[1], timeout=REQUEST_TIMEOUT)
+    r = alt_sess.get(urls[0], timeout=REQUEST_TIMEOUT)
     if r.status_code == 200 and r.content[:4] == b"%PDF":
         return r.content
     raise RuntimeError(f"PDF下载失败: {last_err}")

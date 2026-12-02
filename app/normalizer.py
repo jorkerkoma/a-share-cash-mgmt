@@ -592,9 +592,9 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
     if not raw or raw in ("-", "--", "/", "无", "不适用"):
         return (None, "人民币")
 
-    # 优先检查括号内是否已折算为人民币（常见于海外子公司印尼盾/越南盾/美元存款公告）
+    # 优先检查括号内是否已折算为人民币（常见于海外子公司印尼盾/越南盾/美元存款公告，兼容跨行截断缺右括号）
     rmb_eq = re.search(
-        r"[（(][^）)]*?(?:约|折合|合)?(?:人民币)?([\d,]+(?:\.\d+)?)\s*(万|亿)?(?:人民币|元)[^）)]*[）)]",
+        r"[（(][^）)]*?(?:约|折合|合)?(?:人民币)?([\d,]+(?:\.\d+)?)\s*(万|亿)?(?:人民币|元)(?:[^）)]*[）)]|$)",
         raw,
     )
     if rmb_eq and any(fc in raw for fc in ("印尼", "越南", "泰铢", "美元", "港元", "港币", "欧元", "日元", "英镑", "台币", "韩元", "林吉特")):
@@ -605,6 +605,13 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
         if u == "万":
             return (round(num, 4), "人民币")
         return (round(num / 10000.0 if num >= 100000 else num, 4), "人民币")
+
+    # 中文大写金额后附括号阿拉伯数字（如“壹亿伍仟万元整（￥150,000,000）”或“伍仟壹佰万元整（￥51,000,000）”）：
+    # 括号内 ￥/¥/RMB 数字单位必为“元”，绝不可再乘以括号外的中文大写“亿/万”！
+    cny_paren = re.search(r"[（(]\s*(?:￥|¥|RMB|人民币)\s*([\d,]+(?:\.\d+)?)\s*(?:元)?\s*(?:[）)]|$)", raw, re.I)
+    if cny_paren and any(ch in raw for ch in "壹贰叁肆伍陆柒捌玖拾佰仟"):
+        num = float(cny_paren.group(1).replace(",", ""))
+        return (round(num / 10000.0, 4), "人民币")
 
     combined_unit = f"{raw}|{header_raw or ''}|{table_unit_hint or ''}"
     upper_u = combined_unit.upper()
@@ -693,6 +700,12 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
             val_wan = num / 10000.0
         else:
             val_wan = num
+
+    # 超大面额小币种（印尼盾/越南盾/韩元）若公告未附折合人民币，按参考汇率折算为万元人民币，避免将数千亿印尼盾直接计入人民币总额
+    if currency == "印尼盾" and val_wan >= 100_000:
+        val_wan = val_wan / 2250.0
+    elif currency == "越南盾" and val_wan >= 100_000:
+        val_wan = val_wan / 3500.0
 
     return (round(val_wan, 4), currency)
 
@@ -820,7 +833,7 @@ def parse_single_date(raw: str) -> Tuple[str, str]:
     如果是标准日期，display_date == iso_date == 'YYYY-MM-DD'
     如果是非标准文本（如'随时转让'），display_date = 原文, iso_date = ''
     """
-    text = clean_text(raw)
+    text = clean_text(raw).replace("【", "").replace("】", "").replace("//", "/")
     if not text or text in ("-", "--", "/", "无", "不适用"):
         return ("", "")
 
@@ -855,7 +868,7 @@ def parse_date_range(raw: str) -> Tuple[str, str, str, str]:
     处理把起息日和到期日合在一列的格式，例如 '2026.08.20-2026.11.20' 或 '2026年8月20日至2026年11月20日'
     返回 (start_disp, end_disp, end_iso, term_raw)
     """
-    text = clean_text(raw)
+    text = clean_text(raw).replace("【", "").replace("】", "").replace("//", "/")
     if not text:
         return ("", "", "", "")
     dates = re.findall(r"20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?", text)
