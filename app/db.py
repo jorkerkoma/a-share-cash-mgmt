@@ -1,3 +1,4 @@
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime
@@ -5,7 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.config import DB_PATH
-from app.normalizer import RISK_LEVEL_ORDER, compute_maturity_status, normalize_risk_level
+from app.normalizer import RISK_LEVEL_ORDER, compute_maturity_status, make_fingerprint, normalize_risk_level, parse_single_date
 
 
 def init_db(db_path: Path = DB_PATH) -> None:
@@ -125,6 +126,25 @@ def init_db(db_path: Path = DB_PATH) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_risk_level ON records(risk_level)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_reconcile ON records(sec_code, record_type, institution_main)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_sec_amt ON records(sec_code, amount_wan)")
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='records_count_on_insert'"
+        ).fetchone():
+            conn.executescript("""
+                BEGIN;
+                CREATE TRIGGER IF NOT EXISTS records_count_on_insert AFTER INSERT ON records
+                BEGIN
+                    UPDATE announcements SET record_count = record_count + 1
+                    WHERE announcement_id = NEW.announcement_id;
+                END;
+                CREATE TRIGGER IF NOT EXISTS records_count_on_delete AFTER DELETE ON records
+                BEGIN
+                    UPDATE announcements SET record_count = record_count - 1
+                    WHERE announcement_id = OLD.announcement_id;
+                END;
+                UPDATE announcements SET record_count =
+                    (SELECT COUNT(*) FROM records WHERE records.announcement_id = announcements.announcement_id);
+                COMMIT;
+            """)
 
 
 @contextmanager
@@ -160,7 +180,8 @@ def upsert_announcement(conn: sqlite3.Connection, ann: Dict[str, Any]) -> None:
         ) VALUES (
             :announcement_id, :sec_code, :sec_name, :company_name, :market, :title,
             :announce_date, :pdf_url, :fund_source_hint, :ann_category,
-            :parse_status, :parse_note, :record_count, :parsed_at
+            :parse_status, :parse_note,
+            (SELECT COUNT(*) FROM records WHERE announcement_id = :announcement_id), :parsed_at
         )
         ON CONFLICT(announcement_id) DO UPDATE SET
             company_name=excluded.company_name,
@@ -186,7 +207,7 @@ def _iso_days_diff(d1: str, d2: str) -> Optional[int]:
 
 def _is_estimated_date_disp(disp: str) -> bool:
     s = (disp or "").strip()
-    return (not s) or s.startswith("约") or ("推算" in s)
+    return s.startswith("约") or "推算" in s or not parse_single_date(s)[1]
 
 
 def _dates_match_cross_ann(
@@ -197,14 +218,14 @@ def _dates_match_cross_ann(
     est1 = _is_estimated_date_disp(e1_disp)
     est2 = _is_estimated_date_disp(e2_disp)
 
-    # 1. 若双方均有起息日，起息日必须接近（±2天）且若双方均有精确到期日也须接近（±3天）
+    # 1. 起息日接近时仍核对到期日，推算日期沿用 ±10 天容差。
     if s1 and s2:
         ds = _iso_days_diff(s1, s2)
         if ds is None or ds > 2:
             return False
-        if e1_iso and e2_iso and not est1 and not est2:
+        if e1_iso and e2_iso:
             de = _iso_days_diff(e1_iso, e2_iso)
-            if de is not None and de > 3:
+            if de is None or de > (10 if est1 or est2 else 3):
                 return False
         return True
 
@@ -279,6 +300,7 @@ def replace_announcement_records(
 
     for rec in records:
         rec = dict(rec)
+        replacement_id = None
         rec.setdefault("created_at", now)
         if not rec.get("risk_level"):
             rec["risk_level"] = normalize_risk_level(
@@ -300,17 +322,23 @@ def replace_announcement_records(
         e_disp = (rec.get("end_date") or "").strip()
         inst = (rec.get("institution_main") or "").strip()
         rec_type = rec.get("record_type") or "本次新购"
+        currency = (rec.get("currency") or "").strip() or "人民币"
+        product = (rec.get("product_name") or "").strip()
 
         if sec_code and amt is not None:
             candidates = conn.execute(
                 """
                 SELECT id, announcement_id, record_type, institution_main, institution_type, branch_name,
                        product_name, start_date, end_date, end_date_iso, term_raw,
-                       yield_rate_raw, yield_min, yield_max, actual_income_wan, risk_level, parse_method
+                       yield_rate_raw, yield_min, yield_max, actual_income_wan, risk_level, parse_method,
+                       ann_title, entrusting_party, actual_yield_pct, institution_raw
                 FROM records
                 WHERE announcement_id != ?
                   AND sec_code = ?
                   AND ABS(amount_wan - ?) <= 0.05
+                  AND COALESCE(NULLIF(TRIM(currency), ''), '人民币') = ?
+                  AND (product_name IS NULL OR TRIM(product_name) IN ('', '未披露')
+                       OR ? IN ('', '未披露') OR TRIM(product_name) = ?)
                   AND (
                       institution_main = ?
                       OR institution_main IS NULL OR institution_main IN ('', '未披露')
@@ -318,7 +346,7 @@ def replace_announcement_records(
                   )
                 ORDER BY id ASC
                 """,
-                (announcement_id, sec_code, float(amt), inst, inst),
+                (announcement_id, sec_code, float(amt), currency, product, product, inst, inst),
             ).fetchall()
 
             def _is_same_deal(cand: sqlite3.Row) -> bool:
@@ -327,6 +355,8 @@ def replace_announcement_records(
                         s_dt, e_dt, e_disp,
                         cand["start_date"], cand["end_date_iso"], cand["end_date"],
                     )
+                if pm == "prose_regex" and rec_type == "本次新购":
+                    return False
                 # 无起止日期的12个月汇总行（如仅披露签约方+金额+期限+实际收益）：按实际收益或期限+产品名精确判重
                 r_inc = rec.get("actual_income_wan")
                 c_inc = cand["actual_income_wan"]
@@ -339,12 +369,12 @@ def replace_announcement_records(
                 return False
 
             if is_special or is_summary:
-                # 1) 专项报告：跨任意交易类型去重；12个月/尚未到期/已到期滚动表：按同交易类型去重（新购对新购、赎回对赎回）
+                # 专项、正文及滚动表只与同交易类型的记录去重。
                 matched_target = None
                 for cand in candidates:
                     if cand["id"] in used_target_ids:
                         continue
-                    if is_summary and cand["record_type"] != rec_type:
+                    if cand["record_type"] != rec_type:
                         continue
                     if _is_same_deal(cand):
                         matched_target = cand
@@ -368,20 +398,37 @@ def replace_announcement_records(
                             _enrich_existing_row(conn, cand, rec)
                             break
             elif s_dt or e_dt:
-                # 3) 若主公告（非滚动/非专项）入库时，库内已有其他公告通过 _summary12m 或 _special 提前录入了同笔同类型交易：
-                #    吸收其精确日期/支行后替换之，确保主交易优先归属到原始首发的进展公告且零重复！
+                # 明细优先于已入库的汇总或正文；更正公告优先于同笔原披露。
+                incoming_correction = "更正" in (rec.get("ann_title") or "")
                 for cand in candidates:
-                    if cand["id"] in used_target_ids:
+                    if cand["id"] in used_target_ids or cand["record_type"] != rec_type:
                         continue
                     cpm = str(cand["parse_method"] or "")
-                    if not (cpm.endswith("_summary12m") or cpm.endswith("_special")):
-                        continue
-                    if cand["record_type"] != rec_type:
+                    existing_correction = "更正" in (cand["ann_title"] or "")
+                    same_identity = (
+                        inst not in ("", "未披露") and inst == cand["institution_main"]
+                        and product not in ("", "未披露") and product == (cand["product_name"] or "").strip()
+                        and (rec.get("entrusting_party") or "") == (cand["entrusting_party"] or "")
+                    )
+                    correction_match = (incoming_correction or existing_correction) and same_identity and (
+                        (s_dt and s_dt == cand["start_date"]) or (e_dt and e_dt == cand["end_date_iso"])
+                    )
+                    if not (
+                        cpm.endswith(("_summary12m", "_special"))
+                        or (cpm == "prose_regex" and same_identity)
+                        or correction_match
+                    ):
                         continue
                     if _dates_match_cross_ann(
                         s_dt, e_dt, e_disp,
                         cand["start_date"], cand["end_date_iso"], cand["end_date"],
                     ):
+                        if correction_match and existing_correction and not incoming_correction:
+                            used_target_ids.add(cand["id"])
+                            _enrich_existing_row(conn, cand, rec)
+                            rec = None
+                            break
+                        original = dict(rec)
                         if not s_dt and (cand["start_date"] or "").strip():
                             rec["start_date"] = cand["start_date"]
                         if (cand["end_date_iso"] or "").strip() and not _is_estimated_date_disp(cand["end_date"]) and _is_estimated_date_disp(e_disp):
@@ -390,18 +437,34 @@ def replace_announcement_records(
                             rec["maturity_status"] = compute_maturity_status(
                                 rec_type, rec["end_date"], rec["end_date_iso"], rec.get("term_raw") or ""
                             )
-                        if (not rec.get("branch_name") or rec["branch_name"] == "未披露") and cand["branch_name"] and cand["branch_name"] != "未披露":
-                            rec["branch_name"] = cand["branch_name"]
-                        if rec.get("actual_income_wan") is None and cand["actual_income_wan"] is not None:
-                            rec["actual_income_wan"] = cand["actual_income_wan"]
-                        conn.execute("DELETE FROM records WHERE id = ?", (cand["id"],))
-                        used_target_ids.add(cand["id"])
+                        for field in ("branch_name", "institution_raw", "institution_main", "risk_level"):
+                            if rec.get(field) in (None, "", "未披露") and cand[field] not in (None, "", "未披露"):
+                                rec[field] = cand[field]
+                                if field == "institution_main":
+                                    rec["institution_type"] = cand["institution_type"]
+                        for field in ("actual_income_wan", "actual_yield_pct", "yield_min", "yield_max"):
+                            if rec.get(field) is None and cand[field] is not None:
+                                rec[field] = cand[field]
+                        if not rec.get("yield_rate_raw") and cand["yield_rate_raw"]:
+                            rec["yield_rate_raw"] = cand["yield_rate_raw"]
+                        if make_fingerprint(original) != make_fingerprint(rec):
+                            # 表格解析已移除临时序号，由原指纹恢复本公告中的同键序号。
+                            for seq in range(len(records)):
+                                if make_fingerprint(dict(original, _dup_seq=seq)) == original["fingerprint"]:
+                                    rec["_dup_seq"] = seq
+                                    break
+                            rec["fingerprint"] = make_fingerprint(rec)
+                        replacement_id = cand["id"]
                         break
 
-        try:
-            cur = conn.execute(
-                """
-                INSERT OR IGNORE INTO records (
+        if rec is None:
+            continue
+        if replacement_id is not None:
+            conn.execute("SAVEPOINT replace_summary")
+            conn.execute("DELETE FROM records WHERE id = ?", (replacement_id,))
+        cur = conn.execute(
+            """
+            INSERT INTO records (
                     fingerprint, announcement_id, sec_code, sec_name, company_name,
                     market, announce_date, entrusting_party, record_type, maturity_status,
                     institution_raw, institution_type, institution_main, branch_name,
@@ -421,14 +484,27 @@ def replace_announcement_records(
                     :actual_income_wan, :actual_yield_pct,
                     :start_date, :end_date, :end_date_iso, :term_raw,
                     :fund_source, :section_title, :pdf_url, :ann_title, :parse_method, :created_at
-                )
-                """,
-                rec,
             )
-            inserted += cur.rowcount
-        except sqlite3.Error:
-            pass
+            ON CONFLICT(fingerprint) DO NOTHING
+            """,
+            rec,
+        )
+        if replacement_id is not None:
+            if cur.rowcount:
+                used_target_ids.add(replacement_id)
+            else:
+                conn.execute("ROLLBACK TO replace_summary")
+            conn.execute("RELEASE replace_summary")
+        inserted += cur.rowcount
     return inserted
+
+
+def _has_explicit_end_date(display: Optional[str], iso: Optional[str]) -> bool:
+    text = (display or "").strip()
+    if not iso or not text.startswith(iso):
+        return False
+    # 日期后可有合同说明，排除系统估算标记和与 ISO 日期相连的数字。
+    return re.search(r"^[0-9]|推算|[（(\s]约(?!定)", text[len(iso):]) is None
 
 
 def refresh_maturity_statuses(db_path: Path = DB_PATH, today_str: Optional[str] = None) -> None:
@@ -439,13 +515,35 @@ def refresh_maturity_statuses(db_path: Path = DB_PATH, today_str: Optional[str] 
     """
     today_str = today_str or date.today().strftime("%Y-%m-%d")
     with get_conn(db_path) as conn:
+        conn.create_function("has_explicit_end_date", 2, _has_explicit_end_date, deterministic=True)
+        # 已入库的旧解析结果可能把“不可随时赎回”当成了灵活赎回。
+        denied_flex = conn.execute(
+            """SELECT id, record_type, end_date, end_date_iso, term_raw FROM records
+               WHERE record_type = '本次新购' AND maturity_status = '随时可转让/赎回'
+                 AND (term_raw LIKE '%不可随时赎回%' OR end_date LIKE '%不可随时赎回%')"""
+        ).fetchall()
+        today = date.fromisoformat(today_str)
+        for row in denied_flex:
+            state = compute_maturity_status(
+                row["record_type"], (row["end_date"] or "").replace("不可随时赎回", ""),
+                row["end_date_iso"], (row["term_raw"] or "").replace("不可随时赎回", ""), today,
+            )
+            conn.execute("UPDATE records SET maturity_status = ? WHERE id = ?", (state, row["id"]))
         # Step 1: Date-based maturity refresh
         conn.execute(
             """
             UPDATE records
             SET maturity_status = '已到期'
             WHERE record_type = '本次新购'
-              AND maturity_status IN ('存续中', '未知')
+              AND (
+                  maturity_status IN ('存续中', '未知')
+                  OR (
+                      maturity_status = '随时可转让/赎回'
+                      AND has_explicit_end_date(end_date, end_date_iso)
+                      AND SUBSTR(end_date_iso, 1, 4) != '0000'
+                      AND DATE(end_date_iso, '+0 days') = end_date_iso
+                  )
+              )
               AND end_date_iso IS NOT NULL
               AND end_date_iso != ''
               AND end_date_iso <= ?
@@ -469,17 +567,19 @@ def refresh_maturity_statuses(db_path: Path = DB_PATH, today_str: Optional[str] 
         # 1) 赎回公告必须严格晚于购买公告（r2.announce_date > records.announce_date），杜绝“同一份到期赎回并继续购买公告”把刚新买的2027年产品误判为已到期
         # 2) 若双方均有起息日，必须起息日完全一致且到期日不冲突
         # 3) 若缺起息日，仅当产品名称含具体期号/编码数字（排除“人民币结构性存款产品”这类通用名）且到期日在赎回公告之前/附近才匹配
-        conn.execute(
+        pairs = conn.execute(
             """
-            UPDATE records
-            SET maturity_status = '已到期'
-            WHERE record_type = '本次新购'
-              AND maturity_status IN ('存续中', '随时可转让/赎回', '未知')
-              AND EXISTS (
-                  SELECT 1 FROM records r2
+            SELECT records.id AS buy_id, r2.id AS redeem_id
+            FROM records JOIN records r2
                   WHERE r2.record_type = '到期赎回'
+                    AND records.record_type = '本次新购'
                     AND r2.sec_code = records.sec_code
                     AND r2.institution_main = records.institution_main
+                    AND COALESCE(NULLIF(TRIM(r2.currency), ''), '人民币') =
+                        COALESCE(NULLIF(TRIM(records.currency), ''), '人民币')
+                    AND (TRIM(COALESCE(records.product_name, '')) IN ('', '未披露')
+                         OR TRIM(COALESCE(r2.product_name, '')) IN ('', '未披露')
+                         OR TRIM(records.product_name) = TRIM(r2.product_name))
                     AND r2.announce_date > records.announce_date
                     AND (
                         (
@@ -490,6 +590,15 @@ def refresh_maturity_statuses(db_path: Path = DB_PATH, today_str: Optional[str] 
                                 records.end_date_iso IS NULL OR records.end_date_iso = ''
                                 OR r2.end_date_iso IS NULL OR r2.end_date_iso = ''
                                 OR r2.end_date_iso = records.end_date_iso
+                                OR (
+                                    r2.product_name = records.product_name
+                                    AND r2.product_name NOT IN ('', '未披露')
+                                    AND r2.end_date = r2.end_date_iso
+                                    AND r2.end_date_iso >= records.start_date
+                                    AND r2.end_date_iso < records.end_date_iso
+                                    AND r2.end_date_iso <= r2.announce_date
+                                    AND r2.announce_date <= ?
+                                )
                             )
                         )
                         OR (
@@ -497,19 +606,36 @@ def refresh_maturity_statuses(db_path: Path = DB_PATH, today_str: Optional[str] 
                             AND records.product_name IS NOT NULL AND LENGTH(records.product_name) >= 12
                             AND records.product_name GLOB '*[0-9][0-9][0-9]*'
                             AND r2.product_name = records.product_name
-                            AND (
-                                r2.end_date_iso IS NULL OR r2.end_date_iso = ''
-                                OR r2.end_date_iso >= records.announce_date
-                            )
+                            AND r2.end_date_iso BETWEEN records.announce_date AND r2.announce_date
+                            AND (records.end_date_iso IS NULL OR records.end_date_iso = ''
+                                 OR records.end_date_iso = r2.end_date_iso)
                         )
                     )
+                    AND r2.announce_date <= ?
                     AND (
                         records.amount_wan IS NULL OR r2.amount_wan IS NULL
                         OR ABS(records.amount_wan - r2.amount_wan) <= MAX(1.0, records.amount_wan * 0.02)
                     )
-              )
-            """
-        )
+            ORDER BY
+                CASE WHEN records.product_name = r2.product_name AND records.product_name NOT IN ('', '未披露') THEN 0 ELSE 1 END,
+                CASE WHEN records.entrusting_party = r2.entrusting_party THEN 0 ELSE 1 END,
+                ABS(records.amount_wan - r2.amount_wan) NULLS LAST,
+                r2.announce_date, r2.id, records.id
+            """,
+            (today_str, today_str),
+        ).fetchall()
+        buys, redeems = set(), set()
+        for pair in pairs:
+            buy_id, redeem_id = pair["buy_id"], pair["redeem_id"]
+            if buy_id not in buys and redeem_id not in redeems:
+                buys.add(buy_id)
+                redeems.add(redeem_id)
+        conn.executemany("UPDATE records SET maturity_status = '已到期' WHERE id = ?", ((i,) for i in buys))
+
+
+def _contains_pattern(value: str) -> str:
+    literal = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{literal}%"
 
 
 def build_where_clause(filters: Dict[str, Any]) -> Tuple[str, List[Any]]:
@@ -518,11 +644,12 @@ def build_where_clause(filters: Dict[str, Any]) -> Tuple[str, List[Any]]:
 
     q = (filters.get("q") or "").strip()
     if q:
-        like = f"%{q}%"
-        clauses.append(
-            "(company_name LIKE ? OR sec_name LIKE ? OR sec_code LIKE ? OR province LIKE ? OR city LIKE ? OR institution_main LIKE ? OR branch_name LIKE ? OR institution_raw LIKE ? OR product_name LIKE ?)"
+        search_columns = (
+            "company_name", "sec_name", "sec_code", "province", "city",
+            "institution_main", "branch_name", "institution_raw", "product_name",
         )
-        params.extend([like] * 9)
+        clauses.append("(" + " OR ".join(f"{col} LIKE ? ESCAPE '\\'" for col in search_columns) + ")")
+        params.extend([_contains_pattern(q)] * len(search_columns))
 
     for col, key in [
         ("market", "market"),
@@ -532,7 +659,6 @@ def build_where_clause(filters: Dict[str, Any]) -> Tuple[str, List[Any]]:
         ("institution_type", "institution_type"),
         ("institution_main", "institution_main"),
         ("product_type", "product_type"),
-        ("risk_level", "risk_level"),
         ("fund_source", "fund_source"),
         ("sec_code", "sec_code"),
     ]:
@@ -540,6 +666,11 @@ def build_where_clause(filters: Dict[str, Any]) -> Tuple[str, List[Any]]:
         if val:
             clauses.append(f"{col} = ?")
             params.append(val)
+
+    risk = (filters.get("risk_level") or "").strip()
+    if risk:
+        clauses.append("COALESCE(NULLIF(risk_level, ''), '未披露') = ?")
+        params.append(risk)
 
     sec_codes_raw = (filters.get("sec_codes") or "").strip()
     if sec_codes_raw:
@@ -559,8 +690,8 @@ def build_where_clause(filters: Dict[str, Any]) -> Tuple[str, List[Any]]:
         if branch == "__HAS_BRANCH__":
             clauses.append("branch_name IS NOT NULL AND branch_name != '' AND branch_name != '未披露'")
         else:
-            clauses.append("branch_name LIKE ?")
-            params.append(f"%{branch}%")
+            clauses.append("branch_name LIKE ? ESCAPE '\\'")
+            params.append(_contains_pattern(branch))
 
     status = (filters.get("maturity_status") or "").strip()
     if status:
@@ -610,7 +741,7 @@ def build_where_clause(filters: Dict[str, Any]) -> Tuple[str, List[Any]]:
     ]:
         val = (filters.get(key) or "").strip()
         if val:
-            clauses.append(f"{col} {op} ?")
+            clauses.append(f"NULLIF({col}, '') {op} ?")
             params.append(val)
 
     where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
@@ -687,6 +818,9 @@ def query_records(
 ) -> Dict[str, Any]:
     where_sql, params = build_where_clause(filters)
     order_sql = _build_order_sql(sort_by, sort_dir)
+    record_select = """SELECT records.*,
+            (SELECT parse_status FROM announcements WHERE announcement_id = records.announcement_id) AS source_parse_status
+            FROM records"""
 
     with get_conn(db_path) as conn:
         summary_row = conn.execute(
@@ -695,7 +829,7 @@ def query_records(
                 COUNT(*) AS total,
                 COALESCE(SUM(CASE WHEN currency = '人民币' OR currency IS NULL OR currency = '' THEN amount_wan ELSE 0 END), 0) AS total_amount_wan,
                 COUNT(DISTINCT sec_code) AS unique_companies,
-                COUNT(DISTINCT institution_main) AS unique_institutions,
+                COUNT(DISTINCT CASE WHEN TRIM(institution_main) NOT IN ('', '未披露') THEN TRIM(institution_main) END) AS unique_institutions,
                 AVG(COALESCE(yield_max, yield_min)) AS avg_yield_max
             FROM records
             {where_sql}
@@ -706,12 +840,12 @@ def query_records(
         offset = max(0, (page - 1) * page_size)
         if page_size > 0:
             rows = conn.execute(
-                f"SELECT * FROM records {where_sql} {order_sql} LIMIT ? OFFSET ?",
+                f"{record_select} {where_sql} {order_sql} LIMIT ? OFFSET ?",
                 params + [page_size, offset],
             ).fetchall()
         else:
             rows = conn.execute(
-                f"SELECT * FROM records {where_sql} {order_sql}",
+                f"{record_select} {where_sql} {order_sql}",
                 params,
             ).fetchall()
 
@@ -736,17 +870,17 @@ def get_overview_stats(db_path: Path = DB_PATH) -> Dict[str, Any]:
                 """
                 SELECT
                     COUNT(*) AS total_records,
-                    SUM(CASE WHEN record_type = '本次新购' THEN 1 ELSE 0 END) AS buy_records,
-                    SUM(CASE WHEN record_type = '到期赎回' THEN 1 ELSE 0 END) AS redeem_records,
-                    SUM(CASE WHEN maturity_status = '存续中' THEN 1 ELSE 0 END) AS active_records,
-                    SUM(CASE WHEN maturity_status IN ('已到期', '已到期赎回') THEN 1 ELSE 0 END) AS matured_records,
-                    SUM(CASE WHEN maturity_status = '随时可转让/赎回' THEN 1 ELSE 0 END) AS flexible_records,
-                    SUM(CASE WHEN record_type = '本次新购' AND maturity_status = '存续中' AND end_date_iso >= ? AND end_date_iso <= ? THEN 1 ELSE 0 END) AS expiring_30d_count,
-                    COALESCE(SUM(CASE WHEN record_type = '本次新购' AND maturity_status = '存续中' AND end_date_iso >= ? AND end_date_iso <= ? AND (currency='人民币' OR currency IS NULL) THEN amount_wan ELSE 0 END), 0) AS expiring_30d_amount_wan,
-                    COALESCE(SUM(CASE WHEN record_type = '本次新购' AND (currency='人民币' OR currency IS NULL) THEN amount_wan ELSE 0 END), 0) AS total_buy_amount_wan,
-                    COALESCE(SUM(CASE WHEN record_type = '到期赎回' AND (currency='人民币' OR currency IS NULL) THEN amount_wan ELSE 0 END), 0) AS total_redeem_amount_wan,
+                    COUNT(CASE WHEN record_type = '本次新购' THEN 1 END) AS buy_records,
+                    COUNT(CASE WHEN record_type = '到期赎回' THEN 1 END) AS redeem_records,
+                    COUNT(CASE WHEN maturity_status = '存续中' THEN 1 END) AS active_records,
+                    COUNT(CASE WHEN maturity_status IN ('已到期', '已到期赎回') THEN 1 END) AS matured_records,
+                    COUNT(CASE WHEN maturity_status = '随时可转让/赎回' THEN 1 END) AS flexible_records,
+                    COUNT(CASE WHEN record_type = '本次新购' AND maturity_status = '存续中' AND end_date_iso >= ? AND end_date_iso <= ? THEN 1 END) AS expiring_30d_count,
+                    COALESCE(SUM(CASE WHEN record_type = '本次新购' AND maturity_status = '存续中' AND end_date_iso >= ? AND end_date_iso <= ? AND (currency IN ('人民币', '') OR currency IS NULL) THEN amount_wan ELSE 0 END), 0) AS expiring_30d_amount_wan,
+                    COALESCE(SUM(CASE WHEN record_type = '本次新购' AND (currency IN ('人民币', '') OR currency IS NULL) THEN amount_wan ELSE 0 END), 0) AS total_buy_amount_wan,
+                    COALESCE(SUM(CASE WHEN record_type = '到期赎回' AND (currency IN ('人民币', '') OR currency IS NULL) THEN amount_wan ELSE 0 END), 0) AS total_redeem_amount_wan,
                     COUNT(DISTINCT sec_code) AS unique_companies,
-                    COUNT(DISTINCT institution_main) AS unique_institutions,
+                    COUNT(DISTINCT CASE WHEN TRIM(institution_main) NOT IN ('', '未披露') THEN TRIM(institution_main) END) AS unique_institutions,
                     MIN(announce_date) AS min_date,
                     MAX(announce_date) AS max_date
                 FROM records
@@ -759,11 +893,11 @@ def get_overview_stats(db_path: Path = DB_PATH) -> Dict[str, Any]:
                 """
                 SELECT
                     COUNT(*) AS total_announcements,
-                    SUM(CASE WHEN parse_status = 'parsed' THEN 1 ELSE 0 END) AS parsed_announcements,
-                    SUM(CASE WHEN parse_status = 'quota_only' THEN 1 ELSE 0 END) AS quota_only_announcements,
-                    SUM(CASE WHEN parse_status = 'needs_review' THEN 1 ELSE 0 END) AS needs_review_announcements,
-                    SUM(CASE WHEN parse_status = 'skipped' THEN 1 ELSE 0 END) AS skipped_announcements,
-                    SUM(CASE WHEN parse_status = 'error' THEN 1 ELSE 0 END) AS error_announcements
+                    COUNT(CASE WHEN parse_status = 'parsed' THEN 1 END) AS parsed_announcements,
+                    COUNT(CASE WHEN parse_status = 'quota_only' THEN 1 END) AS quota_only_announcements,
+                    COUNT(CASE WHEN parse_status = 'needs_review' THEN 1 END) AS needs_review_announcements,
+                    COUNT(CASE WHEN parse_status = 'skipped' THEN 1 END) AS skipped_announcements,
+                    COUNT(CASE WHEN parse_status = 'error' THEN 1 END) AS error_announcements
                 FROM announcements
                 """
             ).fetchone()
@@ -809,7 +943,7 @@ def get_rankings(
                     ROUND(AVG(COALESCE(yield_min, yield_max)), 2) AS avg_yield_min
                 FROM records
                 {where_sql}
-                  AND institution_main IS NOT NULL AND institution_main != ''
+                  AND TRIM(institution_main) NOT IN ('', '未披露')
                 GROUP BY institution_main
                 ORDER BY total_amount_wan DESC
                 LIMIT ?
@@ -830,7 +964,7 @@ def get_rankings(
                     MAX(province) AS province,
                     MAX(city) AS city,
                     COUNT(*) AS deal_count,
-                    COUNT(DISTINCT institution_main) AS inst_count,
+                    COUNT(DISTINCT CASE WHEN TRIM(institution_main) NOT IN ('', '未披露') THEN TRIM(institution_main) END) AS inst_count,
                     ROUND(COALESCE(SUM(amount_wan), 0), 2) AS total_amount_wan,
                     ROUND(AVG(COALESCE(yield_max, yield_min)), 2) AS avg_yield_max
                 FROM records
@@ -894,6 +1028,7 @@ def get_rankings(
                     ROUND(AVG(COALESCE(yield_max, yield_min)), 2) AS avg_yield_max
                 FROM records
                 {where_sql}
+                  AND TRIM(institution_main) NOT IN ('', '未披露')
                   AND branch_name IS NOT NULL AND branch_name != '' AND branch_name != '未披露'
                 GROUP BY institution_main, branch_name
                 ORDER BY total_amount_wan DESC
@@ -939,8 +1074,6 @@ def get_filter_options(filters: Optional[Dict[str, Any]] = None, db_path: Path =
     risk_filters = dict(filters or {})
     risk_filters.pop("risk_level", None)
     r_where_sql, r_params = build_where_clause(risk_filters)
-    r_extra = "risk_level IS NOT NULL AND risk_level != ''"
-    risk_where = f"{r_where_sql} AND {r_extra}" if r_where_sql else f"WHERE {r_extra}"
 
     with get_conn(db_path) as conn:
         def distinct_list(sql: str) -> List[str]:
@@ -949,7 +1082,8 @@ def get_filter_options(filters: Optional[Dict[str, Any]] = None, db_path: Path =
         risk_cnt_map = {
             r[0]: r[1]
             for r in conn.execute(
-                f"SELECT risk_level, COUNT(*) c FROM records {risk_where} GROUP BY risk_level",
+                f"""SELECT COALESCE(NULLIF(risk_level, ''), '未披露') AS level, COUNT(*) c
+                    FROM records {r_where_sql} GROUP BY level""",
                 r_params,
             ).fetchall()
         }
@@ -1009,6 +1143,6 @@ def get_review_queue(page: int = 1, page_size: int = 50, db_path: Path = DB_PATH
             ORDER BY announce_date DESC, announcement_id DESC
             LIMIT ? OFFSET ?
             """,
-            (page_size, offset),
+            (page_size if page_size > 0 else -1, offset),
         ).fetchall()
         return {"total": total, "items": [dict(r) for r in rows]}

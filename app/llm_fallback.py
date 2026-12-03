@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from typing import Any, Dict, List
 
 import requests
@@ -68,7 +69,8 @@ def llm_extract_records(ann: Dict[str, Any], company_name: str, full_text: str) 
         return []
 
     records: List[Dict[str, Any]] = []
-    for idx, it in enumerate(items):
+    duplicate_counts = Counter()
+    for it in items:
         if not isinstance(it, dict):
             continue
         rec_type = "到期赎回" if "赎回" in str(it.get("record_type") or "") else "本次新购"
@@ -123,7 +125,9 @@ def llm_extract_records(ann: Dict[str, Any], company_name: str, full_text: str) 
             "ann_title": ann["title"],
             "parse_method": "llm",
         }
-        rec["_dup_seq"] = idx
+        base_fingerprint = make_fingerprint(rec)
+        rec["_dup_seq"] = duplicate_counts[base_fingerprint]
+        duplicate_counts[base_fingerprint] += 1
         rec["fingerprint"] = make_fingerprint(rec)
         rec.pop("_dup_seq", None)
         records.append(rec)

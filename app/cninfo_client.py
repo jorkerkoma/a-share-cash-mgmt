@@ -1,5 +1,5 @@
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
 import requests
@@ -12,6 +12,9 @@ from app.config import (
     USE_DIRECT_CNINFO,
 )
 from app.normalizer import infer_market
+
+
+CNINFO_TIMEZONE = timezone(timedelta(hours=8))
 
 
 # 明显不包含具体买卖明细的公告标题过滤词
@@ -109,12 +112,11 @@ def create_cninfo_session(direct: Optional[bool] = None) -> requests.Session:
         s.trust_env = not direct
 
     adapter = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=32, max_retries=2)
-    s.mount("http://", adapter)
     s.mount("https://", adapter)
     s.headers.update(
         {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-            "Referer": "http://www.cninfo.com.cn/new/commonUrl/pageOfSearch?url=disclosure/list/search",
+            "Referer": "https://www.cninfo.com.cn/new/commonUrl/pageOfSearch?url=disclosure/list/search",
             "Accept": "application/json, text/plain, */*",
         }
     )
@@ -165,12 +167,18 @@ def classify_title(title: str) -> Tuple[bool, str, str]:
     # 券商核查意见/制度/专户协议等直接过滤
     hard_skip_words = (
         "核查意见", "独立意见", "法律意见书", "管理制度", "管理办法", "内控制度", "议事规则",
-        "董事会决议", "监事会决议", "股东大会决议", "股东会决议", "三方监管协议", "四方监管协议",
+        "监事会决议", "股东大会决议", "股东会决议", "三方监管协议", "四方监管协议",
         "问询函", "监管函", "关注函", "年度报告", "半年度报告", "季度报告", "鉴证报告", "审计报告",
         "上市公告书", "招股说明书", "发行公告", "独立财务顾问", "保荐机构", "持续督导",
-        "召开", "会议通知", "取消",
+        "召开", "会议通知",
     )
     if any(bad in clean_t for bad in hard_skip_words):
+        return (False, "非交易过滤", fund_hint)
+    if "取消" in clean_t and not any(k in clean_t for k in ("并提前赎回", "并赎回")):
+        return (False, "非交易过滤", fund_hint)
+    if "董事会决议" in clean_t and not (
+        "进展" in clean_t and any(k in clean_t for k in ("购买", "认购", "赎回"))
+    ):
         return (False, "非交易过滤", fund_hint)
 
     if any(bad in clean_t for bad in SKIP_TITLE_KEYWORDS):
@@ -180,7 +188,7 @@ def classify_title(title: str) -> Tuple[bool, str, str]:
         # 3) 关联交易/对外投资/提示性公告但标题明确涉及现金管理/委托理财/购买理财/大额存单/结构性存款/国债逆回购
         allow_compound = (
             any(k in clean_t for k in ("进展", "赎回", "到期", "补充确认", "转让"))
-            or any(k in clean_t for k in ("并使用", "并进行现金管理", "并购买", "并开展"))
+            or any(k in clean_t for k in ("并使用", "并进行现金管理", "并购买", "并开展", "进行现金管理并开立"))
             or (
                 any(k in clean_t for k in ("关联交易", "对外投资", "提示性公告"))
                 and any(k in clean_t for k in ("现金管理", "委托理财", "理财产品", "购买理财", "结构性存款", "大额存单", "收益凭证", "国债逆回购"))
@@ -197,7 +205,8 @@ def classify_title(title: str) -> Tuple[bool, str, str]:
 
     # 判定交易类别
     has_redeem = any(k in clean_t for k in ("赎回", "到期收回", "到期兑付", "到期归还"))
-    has_continue = any(k in clean_t for k in ("继续", "新购", "购买", "认购", "并开展", "并进行"))
+    action_text = clean_t.partition("赎回")[2] if "取消" in clean_t else clean_t
+    has_continue = any(k in action_text for k in ("继续", "新购", "购买", "认购", "并开展", "并进行"))
     if has_redeem and has_continue:
         category = "赎回并新购"
     elif has_redeem and "进展" not in clean_t:
@@ -214,6 +223,8 @@ def classify_title(title: str) -> Tuple[bool, str, str]:
 def _date_chunks(date_from: str, date_to: str, chunk_days: int = 31) -> List[Tuple[str, str]]:
     d1 = datetime.strptime(date_from, "%Y-%m-%d").date()
     d2 = datetime.strptime(date_to, "%Y-%m-%d").date()
+    if d1 > d2:
+        raise ValueError("起始日期不可晚于结束日期")
     chunks = []
     cur = d1
     while cur <= d2:
@@ -232,7 +243,7 @@ def fetch_announcement_list(
 ) -> List[Dict]:
     """
     按日期分片 + 多关键词拉取全市场（沪深北）A股公告列表并按 announcementId 去重。
-    巨潮单次检索分页上限约3000条，按月分片可确保零截断。
+    接近目录分页上限时继续按日期拆分，单日超限时报告同步失败。
     """
     keywords = keywords or DEFAULT_KEYWORDS
     sess = session or create_cninfo_session()
@@ -267,8 +278,10 @@ def fetch_announcement_list(
                 data = None
                 for attempt in range(3):
                     try:
-                        resp = sess.post(CNINFO_QUERY_URL, data=payload, timeout=REQUEST_TIMEOUT)
+                        resp = sess.post(CNINFO_QUERY_URL, data=payload, timeout=REQUEST_TIMEOUT, allow_redirects=False)
                         resp.raise_for_status()
+                        if resp.status_code != 200:
+                            raise RuntimeError(f"公告目录响应状态 {resp.status_code}")
                         data = resp.json()
                         break
                     except Exception:
@@ -276,8 +289,10 @@ def fetch_announcement_list(
                             # 尝试切换代理兜底一次
                             fallback_sess = create_cninfo_session(direct=not (not sess.trust_env))
                             try:
-                                resp = fallback_sess.post(CNINFO_QUERY_URL, data=payload, timeout=REQUEST_TIMEOUT)
+                                resp = fallback_sess.post(CNINFO_QUERY_URL, data=payload, timeout=REQUEST_TIMEOUT, allow_redirects=False)
                                 resp.raise_for_status()
+                                if resp.status_code != 200:
+                                    raise RuntimeError(f"公告目录响应状态 {resp.status_code}")
                                 data = resp.json()
                             except Exception:
                                 data = None
@@ -285,7 +300,7 @@ def fetch_announcement_list(
                             time.sleep(0.8 * (attempt + 1))
 
                 if not data:
-                    break
+                    raise RuntimeError(f"公告目录拉取失败 [{kw}] {se_date} 第{page}页")
 
                 total_rec = int(data.get("totalAnnouncement") or data.get("totalRecordNum") or 0)
                 # 若高峰期单分片逼近巨潮 3000 条分页上限，自动二分日期区间彻底防止截断
@@ -325,7 +340,7 @@ def fetch_announcement_list(
                     raw_title = str(a.get("announcementTitle") or "").replace("<em>", "").replace("</em>", "").strip()
                     ts = a.get("announcementTime")
                     if ts:
-                        ann_date = datetime.fromtimestamp(ts / 1000).strftime("%Y-%m-%d")
+                        ann_date = datetime.fromtimestamp(ts / 1000, CNINFO_TIMEZONE).strftime("%Y-%m-%d")
                     else:
                         # 从路径 finalpage/2026-11-23/xxx.PDF 提取日期
                         parts = adj.split("/")
@@ -350,7 +365,9 @@ def fetch_announcement_list(
 
                 if progress_cb:
                     progress_cb(f"拉取目录 [{kw}] {se_date} 第{page}页，已发现 {len(seen)} 份唯一公告")
-                if not data.get("hasMore") or page * page_size >= total_rec or page >= 100:
+                if page >= 100 and data.get("hasMore"):
+                    raise RuntimeError(f"公告目录达到分页上限 [{kw}] {se_date}（第{page}页后仍有结果）")
+                if not data.get("hasMore") or page * page_size >= total_rec:
                     break
                 page += 1
             if split_triggered:
@@ -363,28 +380,24 @@ def fetch_announcement_list(
 
 def download_pdf_bytes(adjunct_url: str, session: Optional[requests.Session] = None) -> bytes:
     """
-    在线流式下载 PDF 到内存 bytes（不写盘）。优先 https 稳定直连，失败再试 http 或切换代理。
+    通过 HTTPS 下载 PDF 到内存，失败时切换代理重试。
     """
     adj = adjunct_url.lstrip("/")
-    urls = [
-        f"https://static.cninfo.com.cn/{adj}",
-        f"http://static.cninfo.com.cn/{adj}",
-    ]
+    url = CNINFO_STATIC_BASE + adj
     sess = session or create_cninfo_session()
     last_err = None
-    for idx, url in enumerate(urls):
-        for attempt in range(2):
-            try:
-                r = sess.get(url, timeout=(6, 14))
-                if r.status_code == 200 and r.content[:4] == b"%PDF":
-                    return r.content
-                last_err = RuntimeError(f"HTTP {r.status_code}, len={len(r.content)}")
-            except Exception as e:
-                last_err = e
-                time.sleep(0.4 * (attempt + 1))
+    for attempt in range(2):
+        try:
+            r = sess.get(url, timeout=(6, 14), allow_redirects=False)
+            if r.status_code == 200 and r.content[:4] == b"%PDF":
+                return r.content
+            last_err = RuntimeError(f"HTTP {r.status_code}, len={len(r.content)}")
+        except Exception as e:
+            last_err = e
+            time.sleep(0.4 * (attempt + 1))
     # 兜底切换代理再试一次
     alt_sess = create_cninfo_session(direct=not (not sess.trust_env))
-    r = alt_sess.get(urls[0], timeout=REQUEST_TIMEOUT)
+    r = alt_sess.get(url, timeout=REQUEST_TIMEOUT, allow_redirects=False)
     if r.status_code == 200 and r.content[:4] == b"%PDF":
         return r.content
     raise RuntimeError(f"PDF下载失败: {last_err}")

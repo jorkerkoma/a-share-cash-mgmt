@@ -46,8 +46,9 @@ jobs:
           fi
 
       - name: 在线增量同步最新公告（PDF内存解析不落盘）
+        env:
+          DAYS: ${{ github.event.inputs.days || '5' }}
         run: |
-          DAYS="${{ github.event.inputs.days || '5' }}"
           python run_sync.py --days "$DAYS" --workers 6 --no-excel
 
       - name: 打包生成纯静态云端站点与全量Excel（dist/）

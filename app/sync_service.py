@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from app.cninfo_client import create_cninfo_session, download_pdf_bytes, fetch_announcement_list
-from app.config import DEFAULT_KEYWORDS, DEFAULT_LOOKBACK_DAYS, LLM_ENABLED, MAX_WORKERS
+from app.config import CNINFO_STATIC_BASE, DEFAULT_KEYWORDS, DEFAULT_LOOKBACK_DAYS, LLM_ENABLED, MAX_WORKERS
 from app.db import (
     get_conn,
     get_existing_announcement_ids,
@@ -59,6 +59,15 @@ class SyncState:
             for k, v in kwargs.items():
                 setattr(self, k, v)
 
+    def try_start(self, **kwargs) -> bool:
+        with self._lock:
+            if self.running:
+                return False
+            self.running = True
+            for k, v in kwargs.items():
+                setattr(self, k, v)
+            return True
+
 
 SYNC_STATE = SyncState()
 
@@ -91,7 +100,6 @@ def _process_one_announcement(ann: Dict[str, Any], session) -> Dict[str, Any]:
                 "ann_category": ann["ann_category"],
                 "parse_status": status,
                 "parse_note": "标题预过滤（非交易明细公告）",
-                "record_count": 0,
                 "parsed_at": now,
             },
             "records": [],
@@ -119,7 +127,6 @@ def _process_one_announcement(ann: Dict[str, Any], session) -> Dict[str, Any]:
                 "ann_category": ann["ann_category"],
                 "parse_status": parse_status,
                 "parse_note": parse_note,
-                "record_count": len(records),
                 "parsed_at": now,
             },
             "records": records,
@@ -139,7 +146,6 @@ def _process_one_announcement(ann: Dict[str, Any], session) -> Dict[str, Any]:
                 "ann_category": ann["ann_category"],
                 "parse_status": "error",
                 "parse_note": f"处理异常: {str(e)[:180]}",
-                "record_count": 0,
                 "parsed_at": now,
             },
             "records": [],
@@ -156,18 +162,16 @@ def run_sync(
     limit: Optional[int] = None,
     verbose: bool = True,
 ) -> Dict[str, Any]:
-    init_db()
-    if SYNC_STATE.running:
-        return {"ok": False, "message": "已有同步任务正在运行"}
-
+    if max_workers < 1:
+        raise ValueError("并发数须为正整数")
+    history_date_from = date_from if not incremental else None
     today = date.today()
     date_to = date_to or today.strftime("%Y-%m-%d")
     date_from = date_from or f"{today.year}-01-01"
     keywords = keywords or DEFAULT_KEYWORDS
 
     started_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    SYNC_STATE.update(
-        running=True,
+    if not SYNC_STATE.try_start(
         phase="listing",
         message=f"正在从巨潮资讯网检索 {date_from} ~ {date_to} 公告目录...",
         total_found=0,
@@ -181,16 +185,19 @@ def run_sync(
         records_added=0,
         started_at=started_at,
         finished_at="",
-    )
+    ):
+        return {"ok": False, "message": "已有同步任务正在运行"}
 
-    with get_conn() as conn:
-        cur = conn.execute(
-            "INSERT INTO sync_runs (started_at, date_from, date_to, status, message) VALUES (?, ?, ?, 'running', ?)",
-            (started_at, date_from, date_to, "正在拉取公告列表"),
-        )
-        run_id = cur.lastrowid
-
+    run_id = None
     try:
+        init_db()
+        with get_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO sync_runs (started_at, date_from, date_to, status, message) VALUES (?, ?, ?, 'running', ?)",
+                (started_at, date_from, date_to, "正在拉取公告列表"),
+            )
+            started_run_id = cur.lastrowid
+        run_id = started_run_id
         session = create_cninfo_session()
 
         def on_list_progress(msg: str):
@@ -210,6 +217,19 @@ def run_sync(
         if incremental:
             existing = get_existing_announcement_ids(include_errors=True)
             pending = [a for a in all_anns if a["announcement_id"] not in existing]
+            listed_ids = {a["announcement_id"] for a in all_anns}
+            with get_conn() as conn:
+                old_errors = conn.execute(
+                    """SELECT * FROM announcements WHERE parse_status = 'error'
+                        AND announce_date < ? ORDER BY announce_date, announcement_id""",
+                    (date_from,),
+                ).fetchall()
+            for row in old_errors:
+                url = row["pdf_url"]
+                if row["announcement_id"] not in listed_ids and url.startswith(CNINFO_STATIC_BASE):
+                    pending.append(dict(
+                        row, adjunct_url=url.removeprefix(CNINFO_STATIC_BASE), should_fetch=True
+                    ))
         else:
             pending = all_anns
 
@@ -219,6 +239,9 @@ def run_sync(
         # 先批量落库已预过滤的公告，减少线程池开销
         to_fetch = [a for a in pending if a.get("should_fetch")]
         pre_skipped = [a for a in pending if not a.get("should_fetch")]
+        if history_date_from and to_fetch:
+            backfill_start = datetime.strptime(history_date_from, "%Y-%m-%d").date().isoformat()
+            to_fetch = [dict(ann, _history_date_from=backfill_start) for ann in to_fetch]
 
         SYNC_STATE.update(
             phase="parsing",
@@ -243,6 +266,7 @@ def run_sync(
                     res = _process_one_announcement(a, session)
                     ann_row = res["ann_row"]
                     upsert_announcement(conn, ann_row)
+                    replace_announcement_records(conn, ann_row["announcement_id"], [])
                     processed += 1
                     if ann_row["parse_status"] == "quota_only":
                         quota_only += 1
@@ -325,19 +349,6 @@ def run_sync(
             f"成功提取 {parsed_ok} 份（写入 {records_added} 条明细），"
             f"额度授权 {quota_only} 份，预过滤 {skipped} 份，待复核 {needs_review} 份，异常 {errors} 份。"
         )
-        SYNC_STATE.update(
-            running=False,
-            phase="done",
-            processed=processed,
-            parsed_ok=parsed_ok,
-            quota_only=quota_only,
-            needs_review=needs_review,
-            skipped=skipped,
-            errors=errors,
-            records_added=records_added,
-            finished_at=finished_at,
-            message=final_msg,
-        )
         with get_conn() as conn:
             conn.execute(
                 """
@@ -361,6 +372,11 @@ def run_sync(
                     run_id,
                 ),
             )
+        SYNC_STATE.update(
+            running=False, phase="done", processed=processed, parsed_ok=parsed_ok, quota_only=quota_only,
+            needs_review=needs_review, skipped=skipped, errors=errors, records_added=records_added,
+            finished_at=finished_at, message=final_msg,
+        )
         if verbose:
             print(f"[DONE] {final_msg}", flush=True)
         return {"ok": True, **SYNC_STATE.snapshot()}
@@ -368,10 +384,14 @@ def run_sync(
     except Exception as e:
         finished_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         err_msg = f"同步中断：{e}"
-        SYNC_STATE.update(running=False, phase="error", finished_at=finished_at, message=err_msg)
-        with get_conn() as conn:
-            conn.execute(
-                "UPDATE sync_runs SET finished_at=?, status='error', message=? WHERE id=?",
-                (finished_at, err_msg, run_id),
-            )
+        errors = SYNC_STATE.snapshot()["errors"] + 1
+        try:
+            if run_id is not None:
+                with get_conn() as conn:
+                    conn.execute(
+                        "UPDATE sync_runs SET finished_at=?, status='error', errors=?, message=? WHERE id=?",
+                        (finished_at, errors, err_msg, run_id),
+                    )
+        finally:
+            SYNC_STATE.update(running=False, phase="error", errors=errors, finished_at=finished_at, message=err_msg)
         raise

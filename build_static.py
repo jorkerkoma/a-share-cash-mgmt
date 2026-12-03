@@ -44,6 +44,7 @@ COMPACT_FIELDS = [
     "term_raw",
     "fund_source",
     "pdf_url",
+    "institution_raw",
 ]
 
 
@@ -59,7 +60,9 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
     cols_sql = ", ".join(COMPACT_FIELDS)
     with get_conn(db_path) as conn:
         rows = conn.execute(
-            f"SELECT {cols_sql} FROM records ORDER BY announce_date DESC, id DESC"
+            f"""SELECT {cols_sql},
+                (SELECT parse_status FROM announcements WHERE announcement_id = records.announcement_id) AS source_parse_status
+                FROM records ORDER BY announce_date DESC, id DESC"""
         ).fetchall()
 
     pdf_prefix = "https://static.cninfo.com.cn/finalpage/"
@@ -128,6 +131,8 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
             intern_str(r["fund_source"]),
             pdf_val,
             intern_str(r["risk_level"]),
+            intern_str(r["institution_raw"]),
+            intern_str(r["source_parse_status"] if r["source_parse_status"] in ("error", "needs_review") else ""),
         ])
 
     records_payload = {
@@ -147,7 +152,7 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
 
     # 2. 导出 meta.json（公告解析统计、上次同步时间、待复核清单）
     ov = get_overview_stats(db_path=db_path)
-    rev = get_review_queue(page=1, page_size=2000, db_path=db_path)
+    rev = get_review_queue(page=1, page_size=0, db_path=db_path)
     meta_payload = {
         "generated_at": bj_now.strftime("%Y-%m-%d %H:%M"),
         "today": bj_today,

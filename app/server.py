@@ -1,11 +1,11 @@
 import threading
 from datetime import date
-from typing import Optional
+from typing import Annotated, Optional
 from urllib.parse import quote
 
-from fastapi import FastAPI, Query
+from fastapi import Depends, FastAPI, Query
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, BeforeValidator, FiniteFloat, field_validator, model_validator
 
 from app.config import WEB_DIR
 from app.db import (
@@ -21,12 +21,31 @@ from app.exporter import export_excel_bytes, export_excel_to_file
 from app.sync_service import SYNC_STATE, run_sync
 
 app = FastAPI(title="A股上市公司现金管理监测平台", version="1.0.0")
+_maturity_lock = threading.Lock()
+_sync_start_lock = threading.Lock()
+_maturity_refreshed_on = None
+
+
+def _blank_as_none(value):
+    return None if isinstance(value, str) and not value.strip() else value
+
+
+NumericFilter = Annotated[Optional[FiniteFloat], BeforeValidator(_blank_as_none)]
+
+
+def _refresh_maturity_for_today() -> None:
+    global _maturity_refreshed_on
+    with _maturity_lock:
+        today = date.today()
+        if _maturity_refreshed_on != today:
+            refresh_maturity_statuses(today_str=today.isoformat())
+            _maturity_refreshed_on = today
 
 
 @app.on_event("startup")
 def on_startup() -> None:
     init_db()
-    refresh_maturity_statuses()
+    _refresh_maturity_for_today()
 
 
 @app.get("/")
@@ -34,12 +53,12 @@ def serve_index():
     return FileResponse(WEB_DIR / "index.html")
 
 
-@app.get("/api/overview")
+@app.get("/api/overview", dependencies=[Depends(_refresh_maturity_for_today)])
 def api_overview():
     return get_overview_stats()
 
 
-@app.get("/api/filters")
+@app.get("/api/filters", dependencies=[Depends(_refresh_maturity_for_today)])
 def api_filters(
     q: str = "",
     market: str = "",
@@ -55,10 +74,10 @@ def api_filters(
     fund_source: str = "",
     sec_code: str = "",
     sec_codes: str = "",
-    min_amount: Optional[str] = None,
-    max_amount: Optional[str] = None,
-    min_yield: Optional[str] = None,
-    max_yield: Optional[str] = None,
+    min_amount: NumericFilter = None,
+    max_amount: NumericFilter = None,
+    min_yield: NumericFilter = None,
+    max_yield: NumericFilter = None,
     ann_from: str = "",
     ann_to: str = "",
     start_from: str = "",
@@ -95,7 +114,7 @@ def api_filters(
     return get_filter_options(filters=filters)
 
 
-@app.get("/api/records")
+@app.get("/api/records", dependencies=[Depends(_refresh_maturity_for_today)])
 def api_records(
     q: str = "",
     market: str = "",
@@ -111,10 +130,10 @@ def api_records(
     fund_source: str = "",
     sec_code: str = "",
     sec_codes: str = "",
-    min_amount: Optional[str] = None,
-    max_amount: Optional[str] = None,
-    min_yield: Optional[str] = None,
-    max_yield: Optional[str] = None,
+    min_amount: NumericFilter = None,
+    max_amount: NumericFilter = None,
+    min_yield: NumericFilter = None,
+    max_yield: NumericFilter = None,
     ann_from: str = "",
     ann_to: str = "",
     start_from: str = "",
@@ -169,7 +188,7 @@ def api_review(page: int = Query(1, ge=1), page_size: int = Query(50, ge=10, le=
     return get_review_queue(page=page, page_size=page_size)
 
 
-@app.get("/api/export")
+@app.get("/api/export", dependencies=[Depends(_refresh_maturity_for_today)])
 def api_export(
     q: str = "",
     market: str = "",
@@ -185,10 +204,10 @@ def api_export(
     fund_source: str = "",
     sec_code: str = "",
     sec_codes: str = "",
-    min_amount: Optional[str] = None,
-    max_amount: Optional[str] = None,
-    min_yield: Optional[str] = None,
-    max_yield: Optional[str] = None,
+    min_amount: NumericFilter = None,
+    max_amount: NumericFilter = None,
+    min_yield: NumericFilter = None,
+    max_yield: NumericFilter = None,
     ann_from: str = "",
     ann_to: str = "",
     start_from: str = "",
@@ -247,29 +266,65 @@ class SyncRequest(BaseModel):
     date_to: Optional[str] = None
     incremental: bool = True
 
+    @field_validator("date_from", "date_to")
+    @classmethod
+    def validate_iso_date(cls, value):
+        if not value:
+            return None
+        if date.fromisoformat(value).isoformat() != value:
+            raise ValueError("日期格式须为 YYYY-MM-DD")
+        return value
+
+    @model_validator(mode="after")
+    def validate_date_range(self):
+        today = date.today()
+        start = self.date_from or date(today.year, 1, 1).isoformat()
+        end = self.date_to or today.isoformat()
+        if start > end:
+            raise ValueError("起始日期不可晚于结束日期")
+        return self
+
 
 @app.post("/api/sync")
 def api_start_sync(req: SyncRequest):
-    if SYNC_STATE.running:
+    if not _sync_start_lock.acquire(blocking=False):
+        return JSONResponse({"ok": False, "message": "已有同步任务正在运行", "state": SYNC_STATE.snapshot()}, status_code=409)
+    if SYNC_STATE.snapshot()["running"]:
+        _sync_start_lock.release()
         return JSONResponse({"ok": False, "message": "已有同步任务正在运行", "state": SYNC_STATE.snapshot()}, status_code=409)
 
     def _worker():
         try:
-            run_sync(
+            result = run_sync(
                 date_from=req.date_from or None,
                 date_to=req.date_to or None,
                 incremental=req.incremental,
                 verbose=False,
             )
-            export_excel_to_file()
+            if result["ok"]:
+                try:
+                    export_excel_to_file()
+                except Exception as exc:
+                    errors = SYNC_STATE.snapshot()["errors"] + 1
+                    SYNC_STATE.update(phase="error", errors=errors, message=f"导出异常：{exc}")
         except Exception:
             pass
+        finally:
+            _sync_start_lock.release()
 
     t = threading.Thread(target=_worker, daemon=True)
-    t.start()
-    return {"ok": True, "message": "已启动后台同步任务", "state": SYNC_STATE.snapshot()}
+    try:
+        t.start()
+    except Exception:
+        _sync_start_lock.release()
+        raise
+    return {"ok": True, "message": "已启动后台同步任务", "state": api_sync_status()}
 
 
 @app.get("/api/sync/status")
 def api_sync_status():
-    return SYNC_STATE.snapshot()
+    reserved = _sync_start_lock.locked()
+    status = SYNC_STATE.snapshot()
+    if reserved and not status["running"]:
+        status["running"] = True
+    return status

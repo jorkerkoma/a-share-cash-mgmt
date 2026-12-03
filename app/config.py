@@ -13,7 +13,7 @@ DB_PATH = DATA_DIR / "cash_mgmt.db"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-CNINFO_QUERY_URL = "http://www.cninfo.com.cn/new/hisAnnouncement/query"
+CNINFO_QUERY_URL = "https://www.cninfo.com.cn/new/hisAnnouncement/query"
 CNINFO_STATIC_BASE = "https://static.cninfo.com.cn/"
 
 # 默认抓取关键词（全量覆盖现金管理、委托理财、购买/投资/银行理财、存款存单、收益凭证、国债逆回购、到期赎回及募集资金专项报告，按公告ID自动去重）

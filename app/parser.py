@@ -334,10 +334,7 @@ def _extract_tables_pdfplumber(pdf_bytes: bytes) -> List[ExtractedTable]:
     current_heading = ""
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
         for p_idx, page in enumerate(pdf.pages):
-            txt = page.extract_text() or ""
-            for ln in txt.splitlines():
-                if _is_heading_line(ln):
-                    current_heading = clean_keep_spaces(ln)
+            prev_page_heading = current_heading
             tbs = page.find_tables()
             for tb in sorted(tbs, key=lambda t: t.bbox[1]):
                 raw_rows = tb.extract() or []
@@ -350,22 +347,30 @@ def _extract_tables_pdfplumber(pdf_bytes: bytes) -> List[ExtractedTable]:
                     norm_rows = _strip_empty_columns(norm_rows)
                 if not norm_rows:
                     continue
+                tb_heading = prev_page_heading
+                if tb.bbox[1] > 0:
+                    full_above_crop = page.crop((0, 0, page.width, tb.bbox[1]))
+                    full_above_raw = full_above_crop.extract_text() or ""
+                    for ln in full_above_raw.splitlines():
+                        if _is_heading_line(ln):
+                            tb_heading = clean_keep_spaces(ln)
                 above_crop = page.crop((0, max(0, tb.bbox[1] - 130), page.width, tb.bbox[1]))
                 above_raw = above_crop.extract_text() or ""
-                for ln in above_raw.splitlines():
-                    if _is_heading_line(ln):
-                        current_heading = clean_keep_spaces(ln)
                 tables_out.append(
                     ExtractedTable(
                         page_idx=p_idx,
                         y0=tb.bbox[1],
                         y1=tb.bbox[3],
                         rows=norm_rows,
-                        section_heading=current_heading,
+                        section_heading=tb_heading,
                         context_above=clean_keep_spaces(above_raw)[-200:],
                         method="pdfplumber_table",
                     )
                 )
+            txt = page.extract_text() or ""
+            for ln in txt.splitlines():
+                if _is_heading_line(ln):
+                    current_heading = clean_keep_spaces(ln)
     return tables_out
 
 
@@ -871,13 +876,17 @@ def _classify_table(
     buy_kws = (
         "本次购买", "本次使用", "继续进行", "新购", "继续购买", "本次认购",
         "继续委托", "购买理财产品情况", "购买银行理财", "购买现金管理",
+        "本次现金管理", "本次委托理财", "本次理财", "现金管理基本情况", "委托理财基本情况",
     )
     redeem_tail = any(k in above_clean[-45:] for k in ("赎回情况如下", "具体赎回情况", "到期赎回情况", "到期收回情况"))
     has_explicit_actual_income = any(
         any(k in clean_text(h) for k in ("实际收益", "实际获得收益", "已获收益", "实现收益"))
         for h in header
     )
-    buy_override_near = (not redeem_tail) and (
+    has_redeem_word_near = any(k in sec_clean for k in ("赎回", "收回", "兑付")) or any(
+        k in above_clean[-60:] for k in ("赎回", "收回", "兑付")
+    )
+    buy_override_near = (not redeem_tail) and (not has_redeem_word_near) and (
         any(k in above_clean[-60:] for k in buy_kws) or any(k in sec_clean for k in buy_kws)
     )
     if redeem_tail or has_explicit_actual_income:
@@ -897,8 +906,55 @@ def _classify_table(
 
 
 def _detect_unit_hint(context_above: str) -> str:
-    m = re.search(r"单位[：:]\s*([人民币美元港元港币万亿千元]+)", clean_text(context_above))
+    m = re.search(r"单位[：:]\s*([人民币美元港元港币万亿百千元]+)", clean_text(context_above))
     return m.group(1) if m else ""
+
+
+def _history_cutoffs(ann: Dict[str, Any]) -> Tuple[str, str]:
+    """根据公告日期及可选手工回补起点 `_history_date_from` 计算历史汇总/专项报告截止日（仅放宽不收窄）。"""
+    ann_date = str(ann.get("announce_date") or "").strip()
+    m = re.match(r"^(20\d{2})-", ann_date)
+    if not m:
+        return ("", "")
+    yr = int(m.group(1))
+    end_cutoff = f"{yr - 1}-01-01"
+    start_cutoff = f"{yr - 2}-01-01"
+
+    hist_raw = str(ann.get("_history_date_from") or "").strip()
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", hist_raw):
+        try:
+            datetime.strptime(hist_raw, "%Y-%m-%d")
+        except ValueError:
+            hist_raw = ""
+        if hist_raw:
+            if hist_raw < end_cutoff:
+                end_cutoff = hist_raw
+            if hist_raw < start_cutoff:
+                start_cutoff = hist_raw
+    return (end_cutoff, start_cutoff)
+
+
+_NON_ACTUAL_EARLY_RE = re.compile(
+    r"(?:不[可得能允许支持接受]|不得|无法|禁止|无权|未|尚未|非|不|可(?:以)?|有权|允许|支持|拟|计划|将|如(?:需)?|若|是否(?:可|允许|支持)?|能否)"
+    r"\s*(?:申请|办理|随时|自由|部分|全部)?\s*"
+    r"提前(?:部分|全部|办理|申请|可|不可|不得|不能)?(?:赎回|收回|终止|兑付|归还|到期|支取)"
+    r"|提前[^，,。；;）)]{0,10}(?:不[可得能允许支持接受]|不得|无法|禁止|无权|可(?:以)?|有权|允许|支持)(?:申请|办理|随时)?(?:赎回|收回|终止|兑付|归还|支取)"
+    r"|提前(?:赎回|收回|终止|兑付|归还|到期|支取)(?:权|条款|条件|规则|安排|约定|费用?|手续费|说明|机制|限制)"
+    r"|(?:合同|协议|产品说明书?)约定[^，,。；;）)]{0,12}提前(?:赎回|收回|终止|兑付|归还|到期|支取)"
+)
+_ACTUAL_EARLY_RE = re.compile(
+    r"提前(?:部分|全部)?(?:赎回|收回|终止|兑付|归还|到期)"
+    r"|(?:已|本次|实际|现已|完成)[^，,。；;）)]{0,6}提前[^，,。；;）)]{0,6}(?:赎回|收回|兑付|终止|归还)"
+)
+
+
+def _has_actual_early_redemption(text: str) -> bool:
+    """区分已发生的提前赎回与合同条款中的可/不可提前赎回约定。"""
+    if not text or "提前" not in text:
+        return False
+    cleaned = clean_keep_spaces(text)
+    stripped = _NON_ACTUAL_EARLY_RE.sub(" ", cleaned)
+    return bool(_ACTUAL_EARLY_RE.search(stripped))
 
 
 def _try_parse_kv_table(
@@ -956,7 +1012,12 @@ def _try_parse_kv_table(
         else:
             kv = {}
             for row in table.rows:
-                for k_raw, v_raw in ((row[0], row[1]), (row[2], row[3])):
+                pairs = []
+                if len(row) >= 2:
+                    pairs.append((row[0], row[1]))
+                if len(row) >= 4:
+                    pairs.append((row[2], row[3]))
+                for k_raw, v_raw in pairs:
                     k = _norm_kv_key(k_raw)
                     v = clean_keep_spaces(v_raw)
                     if k and v:
@@ -1017,6 +1078,7 @@ def _try_parse_kv_table(
         _, fund_raw = find_val(("资金来源", "资金性质"))
         inc_k, inc_raw = find_val(("实际收益", "实际损益", "获得收益", "已获收益", "实现收益", "投资收益", "理财收益"), exclude=("预计", "预期", "参考"))
         _, entr_raw = find_val(("委托方", "购买方", "实施主体", "认购方", "认购人"))
+        _, remark_raw = find_val(("备注", "说明", "赎回情况", "是否赎回", "履约情况", "当前状态"))
 
         # H股公告常见“参与方/订约方：(i)金谷信托作为管理人 (ii)冰箱营销公司作为认购方”拆分
         if inst_raw and ("参与方" in inst_k or "订约方" in inst_k or "作为管理人" in inst_raw or "作为受托" in inst_raw or "作为发行" in inst_raw):
@@ -1085,34 +1147,51 @@ def _try_parse_kv_table(
                 if not e_disp:
                     e_disp = f"{est}(按{term_raw}推算)" if s_iso else f"约{est}({term_raw})"
 
-        if is_kv_summary and e_iso and e_iso < "2025-01-01":
+        end_cutoff, start_cutoff = _history_cutoffs(ann)
+        if is_kv_summary and end_cutoff and e_iso and e_iso < end_cutoff:
             continue
 
         inc_not_matured = any(k in (inc_raw or "") for k in ("未到期", "尚未", "未赎回", "存续"))
         income_wan = None if inc_not_matured else (parse_income_wan(inc_raw, inc_k, amount_wan) if inc_raw else None)
         sec_ctx = clean_text(f"{table.section_heading}{table.context_above[-60:]}")
-        kv_buy_override = any(k in sec_ctx for k in ("本次购买", "继续购买", "继续进行", "基本情况", "购买了", "认购了", "产品要素"))
+        kv_buy_override = (
+            any(k in sec_ctx for k in ("本次购买", "继续购买", "继续进行", "基本情况", "购买了", "认购了", "产品要素"))
+            and not any(k in sec_ctx for k in ("赎回", "收回", "兑付"))
+        )
         rec_type = (
             "到期赎回"
-            if (income_wan is not None or (not kv_buy_override and any(re.search(h, clean_text(table.section_heading)) for h in REDEEM_SECTION_HINTS)))
+            if (
+                income_wan is not None
+                or (not inc_not_matured and _has_actual_early_redemption(remark_raw))
+                or (
+                    not kv_buy_override
+                    and (
+                        any(re.search(h, clean_text(table.section_heading)) for h in REDEEM_SECTION_HINTS)
+                        or _has_actual_early_redemption(sec_ctx)
+                    )
+                )
+            )
             else "本次新购"
         )
         ann_date_str = ann.get("announce_date", "")
         if rec_type == "到期赎回" and (inc_not_matured or (e_iso and ann_date_str and e_iso > ann_date_str)):
             is_early = False
-            if not inc_not_matured and income_wan is not None:
-                has_early_kw = "提前" in f"{ann.get('title', '')}{table.section_heading}{table.context_above}"
-                held_days = None
-                if s_iso and ann_date_str:
-                    try:
-                        held_days = (
-                            datetime.strptime(ann_date_str, "%Y-%m-%d").date()
-                            - datetime.strptime(s_iso, "%Y-%m-%d").date()
-                        ).days
-                    except ValueError:
-                        pass
-                if has_early_kw or (held_days is not None and held_days >= 15):
+            if not inc_not_matured:
+                ctx_kv = f"{ann.get('title', '')} {table.section_heading} {table.context_above} {remark_raw}"
+                if _has_actual_early_redemption(ctx_kv):
                     is_early = True
+                elif income_wan is not None:
+                    held_days = None
+                    if s_iso and ann_date_str:
+                        try:
+                            held_days = (
+                                datetime.strptime(ann_date_str, "%Y-%m-%d").date()
+                                - datetime.strptime(s_iso, "%Y-%m-%d").date()
+                            ).days
+                        except ValueError:
+                            pass
+                    if held_days is not None and held_days >= 15:
+                        is_early = True
             if not is_early:
                 rec_type = "本次新购"
                 if e_iso and ann_date_str and e_iso > ann_date_str:
@@ -1239,11 +1318,30 @@ def _rows_to_records(
         stitched_body.append(row)
     body_rows = stitched_body
 
-    # 表级“元”计价检测：若表内存在 >= 1,000,000 且不带“万/亿”的纯人民币金额（如 400,000,000.00 元），
+    # 表级“元”计价检测：仅在未显式声明万/亿/千单位的明细行（排除合计/备注/表头行）中存在 >= 1,000,000 且不带“万/亿”的金额时，
     # 说明整张表的金额列均为“元”（而非“万元”），确保同表中较小金额行（如 500,000.00 元）一并换算为万元
     table_force_yuan = False
     for r_chk in body_rows:
-        c_amt = clean_text(get_cell(r_chk, "amount") or get_cell(r_chk, "redeem_amount"))
+        chk_joined = clean_text("".join(r_chk))
+        if not chk_joined:
+            continue
+        chk_first = next((clean_text(c) for c in r_chk if clean_text(c)), "")
+        if _is_total_row_label(chk_first) or any(_is_total_row_label(c) for c in r_chk[:4]):
+            continue
+        if chk_first.startswith(("注：", "注:", "说明：", "备注：")):
+            continue
+        if _is_header_like_row(r_chk) or _looks_like_split_header_tail(r_chk):
+            continue
+        chk_amt_cell = get_cell(r_chk, "amount")
+        chk_red_cell = get_cell(r_chk, "redeem_amount")
+        if chk_amt_cell:
+            c_amt = clean_text(chk_amt_cell)
+            chk_hdr = get_hdr("amount")
+        else:
+            c_amt = clean_text(chk_red_cell)
+            chk_hdr = get_hdr("redeem_amount")
+        if re.search(r"[万亿千]", f"{chk_hdr or ''}|{unit_hint or ''}"):
+            continue
         if not c_amt or re.search(r"[万亿]|印尼|越南|泰铢|韩元|日元", c_amt):
             continue
         m_num = re.search(r"(\d{1,3}(?:,\d{3}){2,}(?:\.\d+)?|\d{7,}(?:\.\d+)?)", c_amt)
@@ -1364,8 +1462,9 @@ def _rows_to_records(
         ):
             amt_raw = amt_clean_chk[2:]
 
-        eff_unit_hint = "元" if (table_force_yuan and not re.search(r"[万亿]", amt_raw)) else unit_hint
-        eff_amt_hdr = "金额（元）" if (table_force_yuan and not re.search(r"[万亿]", amt_raw)) else amt_hdr
+        apply_force_yuan = table_force_yuan and not re.search(r"[万亿千]", f"{amt_raw or ''}|{amt_hdr or ''}|{unit_hint or ''}")
+        eff_unit_hint = (f"{unit_hint}（元）" if unit_hint else "元") if apply_force_yuan else unit_hint
+        eff_amt_hdr = (f"{amt_hdr}（元）" if amt_hdr else "金额（元）") if apply_force_yuan else amt_hdr
         amount_wan, currency = parse_amount_wan(amt_raw, eff_amt_hdr, eff_unit_hint)
         # 严控碎片行、0元错位行，以及额度计划表中的“不超过XX亿元/最高余额上限”计划行
         if amount_wan is None or amount_wan <= 0:
@@ -1403,9 +1502,15 @@ def _rows_to_records(
                 end_iso = r_e_iso
             if r_term:
                 term_raw = r_term
-                # 若表头写了“产品期限（天）”而单元格是纯数字“14”，补上“天”
-                if re.fullmatch(r"\d+", term_raw) and "天" in get_hdr("date_range"):
-                    term_raw = f"{term_raw}天"
+                # 若表头写了“产品期限（天/工作日/交易日）”而单元格是纯数字“14”，补上对应单位
+                if re.fullmatch(r"\d+", term_raw):
+                    hdr_rng = get_hdr("date_range")
+                    if "工作日" in hdr_rng:
+                        term_raw = f"{term_raw}个工作日"
+                    elif "交易日" in hdr_rng:
+                        term_raw = f"{term_raw}个交易日"
+                    elif "天" in hdr_rng:
+                        term_raw = f"{term_raw}天"
 
         if not end_iso and term_raw:
             base_dt = start_iso or ("" if only_recent_window else ann.get("announce_date", ""))
@@ -1425,17 +1530,23 @@ def _rows_to_records(
         row_not_matured = any(k in (income_raw or "") for k in ("未到期", "尚未到期", "未赎回", "尚未收回", "存续")) or any(
             k in (redeemed_flag or "") for k in ("未到期", "尚未到期", "未赎回", "否")
         )
+        income_unit_hint = (
+            (f"{unit_hint}（元）" if unit_hint else "元")
+            if (table_force_yuan and not re.search(r"[万亿千]", f"{income_raw or ''}|{income_hdr or ''}|{unit_hint or ''}"))
+            else unit_hint
+        )
         actual_income_wan = (
             None
             if row_not_matured
-            else (parse_income_wan(income_raw, income_hdr, amount_wan, unit_hint) if income_raw else None)
+            else (parse_income_wan(income_raw, income_hdr, amount_wan, income_unit_hint) if income_raw else None)
         )
 
+        end_cutoff, start_cutoff = _history_cutoffs(ann)
         if special_report:
-            # 专项报告整期全量提取：剔除2025年以前已结束的纯历史旧交易，其余按行判定是否已赎回
-            if end_iso and end_iso < "2025-01-01":
+            # 专项报告整期全量提取：按公告日期动态剔除早于前一年（无到期日则早于前两年）的纯历史旧交易，其余按行判定是否已赎回
+            if end_cutoff and end_iso and end_iso < end_cutoff:
                 continue
-            if not end_iso and start_iso and start_iso < "2024-01-01":
+            if start_cutoff and not end_iso and start_iso and start_iso < start_cutoff:
                 continue
             if (
                 not row_not_matured
@@ -1448,11 +1559,11 @@ def _rows_to_records(
             else:
                 row_rec_type = "本次新购"
         elif only_recent_window:
-            # 12个月/尚未到期/已到期滚动汇总表全量提取（仅剔除2025年以前已结束的纯历史旧交易及年度滚动累计汇总行，
+            # 12个月/尚未到期/已到期滚动汇总表全量提取（按公告日期动态剔除更早纯历史旧交易及年度滚动累计汇总行，
             # 跨公告重复由同公告回填 + db.py 跨公告智能去重兜底，绝不因35天窗口漏录前期未单独披露的真实交易！）
-            if end_iso and end_iso < "2025-01-01":
+            if end_cutoff and end_iso and end_iso < end_cutoff:
                 continue
-            if not end_iso and start_iso and start_iso < "2024-01-01":
+            if start_cutoff and not end_iso and start_iso and start_iso < start_cutoff:
                 continue
             # 过滤 12 个月滚动汇总表中的“年度累计发生额汇总行”（如跨度>=300天的国债逆回购/现金管理滚动汇总行）
             if start_iso and end_iso:
@@ -1487,10 +1598,15 @@ def _rows_to_records(
             row_rec_type = record_type
             if (
                 row_rec_type == "本次新购"
-                and trade_dir_raw
-                and "赎回" in trade_dir_raw
                 and not row_not_matured
-                and (actual_income_wan is not None or (end_iso and ann.get("announce_date", "") and end_iso <= ann.get("announce_date", "")))
+                and (
+                    (
+                        trade_dir_raw
+                        and "赎回" in trade_dir_raw
+                        and (actual_income_wan is not None or (end_iso and ann.get("announce_date", "") and end_iso <= ann.get("announce_date", "")))
+                    )
+                    or _has_actual_early_redemption(f"{redeemed_flag} {trade_dir_raw} {get_cell(row, 'remark')}")
+                )
             ):
                 row_rec_type = "到期赎回"
 
@@ -1503,9 +1619,10 @@ def _rows_to_records(
                 row_rec_type = "本次新购"
             elif end_iso and ann_date_str and end_iso > ann_date_str:
                 is_early_redeem = False
-                if actual_income_wan is not None:
-                    ctx_all = f"{ann.get('title', '')}{table.section_heading}{table.context_above}"
-                    has_early_kw = "提前" in ctx_all
+                ctx_all = f"{ann.get('title', '')} {table.section_heading} {table.context_above} {redeemed_flag} {trade_dir_raw} {get_cell(row, 'remark')}"
+                if _has_actual_early_redemption(ctx_all):
+                    is_early_redeem = True
+                elif actual_income_wan is not None:
                     held_days = None
                     if start_iso:
                         try:
@@ -1516,8 +1633,7 @@ def _rows_to_records(
                         except ValueError:
                             pass
                     if (
-                        has_early_kw
-                        or (held_days is not None and held_days >= 15)
+                        (held_days is not None and held_days >= 15)
                         or (
                             held_days is None
                             and any(k in f"{ann.get('title', '')}{table.section_heading}" for k in ("赎回", "收回", "兑付"))
@@ -1683,7 +1799,11 @@ def _extract_contract_date_clauses(
         ncols = len(tb.rows[0])
         kv: Dict[str, str] = {}
         for row in tb.rows:
-            pairs = [(row[0], row[1])] if ncols == 2 else [(row[0], row[1]), (row[2], row[3])]
+            pairs = []
+            if len(row) >= 2:
+                pairs.append((row[0], row[1]))
+            if ncols == 4 and len(row) >= 4:
+                pairs.append((row[2], row[3]))
             for k_r, v_r in pairs:
                 k = clean_text(k_r)
                 v = clean_keep_spaces(v_r)
@@ -2089,140 +2209,199 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
         r")"
     )
 
-    # 1. 键值对正文（含“1、产品名称：...”及无框冒号三列 KV）
-    kv_inst = re.search(
-        r"(?:受托方|受托人|签约方名称|签约单位|签订单位|协议方|订约方|参与方|发行主体|发行机构|发行银行|签约银行|受托银行|开户银行|合作银行)[：:]([^\n。；;，,]{2,60})",
-        line_body,
+    # 1. 键值对正文（含“1、产品名称：...”及无框冒号三列 KV，支持多笔顺序 KV 块）
+    _KV_CURR_PAT = r"(?:人民币|美元|港元|港币|欧元|日元|英镑|新加坡元|新币|澳元|韩元|泰铢|新台币|台币|印尼盾|越南盾|林吉特|USD|HKD|EUR|JPY|GBP|SGD|AUD|KRW|THB|TWD|IDR|VND|MYR|RMB|CNY|\$|￥|¥)"
+    _KV_AMT_VAL_PAT = (
+        rf"((?:{_KV_CURR_PAT}\s*)?[\d,.]+\s*(?:百万|[万亿千])?\s*(?:{_KV_CURR_PAT}|元)?(?:\s*[（(][^）)\n]{{1,36}}(?:人民币|元)[^）)\n]{{0,12}}[）)])?)"
     )
-    kv_prod = re.search(r"(?:产品名称|理财产品名称|投资产品)[：:]([^\n。；;，,]{2,55})", line_body)
-    kv_amt = re.search(
-        r"(?:认购理财产品(?:资金)?总?金额|理财(?:产品)?(?:资金)?总?金额|认购总金额|认购本金(?:金额)?|认购金额|购买金额|投资金额|委托金额|产品金额|本金|赎回金额)[：:](?:人民币)?([\d,.]+\s*[万亿]?元?)",
-        line_body,
-    )
-    kv_rate = re.search(
-        r"(?:产品预期年化收益率|预期年化收益率|预计年化收益率|预计年收益率|年化收益率|年收益率|预期收益率|收益率区间|收益区间)[：:]([^\n。；;，,]{1,40})",
-        line_body,
-    )
-    kv_start = re.search(r"(?:起息日|起算日|起始日|认购日期|认购日|购买日|成立日|投资起始日)[：:](20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?)", clean_body)
-    kv_end = re.search(r"(?:到期日|终止日|赎回日|投资到期日)[：:](20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?|随时[^。；;，,]{1,10}|无固定期限)", clean_body)
-    kv_range = re.search(r"(?:交易日期|起止日期|起止时间|存续期间)[：:]([^\n。；;]{4,50})", line_body)
-    kv_term = re.search(r"(?:产品期限|存款期限|理财期限|投资期限|投资期|存续期)[：:]([^\n。；;]{1,50})", line_body)
-    kv_income = re.search(
-        r"(?:(?:实际收益|获得收益|投资收益|理财收益|利息收入)[：:]|(?:收到|获得|取得|实现)(?:相应|理财|投资)?收益)(?:人民币)?([\d,.]+\s*[万亿]?元?)",
-        clean_body,
-    )
-    kv_risk = re.search(
-        r"(?:产品风险等级|产品风险评级|内部风险评级|风险评定等级|风险等级|风险评级|风险水平|风险级别|产品风险)(?:评定为|评级为|为|[：:])([^\n。；;，,]{1,28})",
-        line_body,
-    )
+    kv_field_patterns = [
+        ("inst", re.compile(r"(?:受托方|受托人|签约方名称|签约单位|签订单位|协议方|订约方|参与方|发行主体|发行机构|发行银行|签约银行|受托银行|开户银行|合作银行)[：:]([^\n。；;，,]{2,60})")),
+        ("prod", re.compile(r"(?:产品名称|理财产品名称|投资产品)[：:]([^\n。；;，,]{2,55})")),
+        ("amt", re.compile(rf"(?:认购理财产品(?:资金)?总?金额|理财(?:产品)?(?:资金)?总?金额|认购总金额|认购本金(?:金额)?|认购金额|购买金额|投资金额|委托金额|产品金额|本金|赎回金额)[：:]{_KV_AMT_VAL_PAT}", re.I)),
+        ("rate", re.compile(r"(?:产品预期年化收益率|预期年化收益率|预计年化收益率|预计年收益率|年化收益率|年收益率|预期收益率|收益率区间|收益区间)[：:]([^\n。；;，,]{1,40})")),
+        ("start", re.compile(r"(?:起息日|起算日|起始日|认购日期|认购日|购买日|成立日|投资起始日)[：:]\n?(20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?)")),
+        ("end", re.compile(r"(?:到期日|终止日|赎回日|投资到期日)[：:]\n?(20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?|随时[^。；;，,\n]{1,10}|无固定期限)")),
+        ("range", re.compile(r"(?:交易日期|起止日期|起止时间|存续期间)[：:]([^\n。；;]{4,50})")),
+        ("term", re.compile(r"(?:产品期限|存款期限|理财期限|投资期限|投资期|存续期)[：:]([^\n。；;]{1,50})")),
+        ("income", re.compile(rf"(?:(?:实际收益|获得收益|投资收益|理财收益|利息收入)[：:]|(?:收到|获得|取得|实现)(?:相应|理财|投资)?收益){_KV_AMT_VAL_PAT}", re.I)),
+        ("risk", re.compile(r"(?:产品风险等级|产品风险评级|内部风险评级|风险评定等级|风险等级|风险评级|风险水平|风险级别|产品风险)(?:评定为|评级为|为|[：:])([^\n。；;，,]{1,28})")),
+    ]
 
-    inst_raw_kv = ""
-    if kv_inst:
-        inst_raw_kv = re.split(r"[（(][一二三四五六七八九十\d]+[）)]", kv_inst.group(1))[0].strip()
-        if "作为发行" in kv_inst.group(1) or "作为管理人" in kv_inst.group(1) or "作为受托" in kv_inst.group(1):
-            m_mgr_kv = re.search(
-                r"(?:[（(][ivxIVX\d]+[）)])?\s*([^（(）)作为，,；;]{2,26}?)\s*作为(?:发行人|发行银行|管理人|受托人|受托方|托管人)",
-                kv_inst.group(1),
+    raw_events: List[Tuple[int, int, str, str]] = []
+    for fname, pat in kv_field_patterns:
+        for m in pat.finditer(line_body):
+            raw_events.append((m.start(), m.end(), fname, m.group(1)))
+    raw_events.sort(key=lambda x: (x[0], -(x[1] - x[0])))
+
+    kv_events: List[Tuple[int, int, str, str]] = []
+    last_ev_end = -1
+    for ev in raw_events:
+        if ev[0] >= last_ev_end:
+            kv_events.append(ev)
+            last_ev_end = ev[1]
+
+    kv_blocks: List[Dict[str, Any]] = []
+    cur_blk: Dict[str, Any] = {}
+    for ev_s, ev_e, fname, fval in kv_events:
+        if cur_blk:
+            gap_text = line_body[cur_blk["_end"] : ev_s]
+            ev_raw = line_body[ev_s:ev_e]
+            crosses_section = bool(re.search(r"(?:^|\n)[一二三四五六七八九十]+[、.]", gap_text))
+            is_prose_income_detached = (
+                fname == "income"
+                and (":" not in ev_raw and "：" not in ev_raw)
+                and (
+                    "。" in gap_text
+                    or any(k in gap_text for k in ("前期", "另一", "此外", "另外", "赎回", "收回本金"))
+                    or bool(re.search(_INST_PAT, gap_text))
+                )
+                and not any(k in gap_text for k in ("上述", "该产品", "该笔", "本产品"))
             )
-            if m_mgr_kv:
-                inst_raw_kv = m_mgr_kv.group(1).strip()
-    elif kv_prod and kv_amt:
-        # 若正文 KV 块未单独列“发行机构”行，但紧邻上文或产品名本身含具体银行（如泉阳泉），自动提取受托机构
-        pre_win = line_body[max(0, kv_prod.start() - 420) : kv_prod.start()]
-        m_pre_inst = re.search(rf"(?:向|与|在|通过|利用){_INST_PAT}", pre_win) or re.search(_INST_PAT, pre_win)
-        if m_pre_inst:
-            inst_raw_kv = re.sub(r"^(?:本公司|公司|子公司|全资子公司|控股子公司)?(?:向|与|在|通过|利用)", "", m_pre_inst.group(1)).strip()
-        else:
-            m_pn_inst = re.match(_INST_PAT, kv_prod.group(1))
-            if m_pn_inst:
-                inst_raw_kv = m_pn_inst.group(1).strip()
+            should_split = (
+                (fname in cur_blk and (fname in ("inst", "prod", "amt") or "amt" in cur_blk))
+                or ("amt" in cur_blk and ev_s - cur_blk["_end"] > 600)
+                or crosses_section
+                or is_prose_income_detached
+            )
+            if should_split:
+                kv_blocks.append(cur_blk)
+                cur_blk = {}
+        if not cur_blk:
+            cur_blk = {"_start": ev_s, "_end": ev_e}
+        if fname not in cur_blk:
+            cur_blk[fname] = fval
+            cur_blk[f"_{fname}_start"] = ev_s
+        cur_blk["_end"] = max(cur_blk["_end"], ev_e)
+    if cur_blk:
+        kv_blocks.append(cur_blk)
 
-    if inst_raw_kv and kv_amt:
+    kv_dup_counter: Dict[str, int] = {}
+    last_inst_raw_kv = ""
+    for blk in kv_blocks:
+        if "amt" not in blk:
+            continue
+        inst_raw_kv = ""
+        if "inst" in blk:
+            inst_val = blk["inst"]
+            inst_raw_kv = re.split(r"[（(][一二三四五六七八九十\d]+[）)]", inst_val)[0].strip()
+            if "作为发行" in inst_val or "作为管理人" in inst_val or "作为受托" in inst_val:
+                m_mgr_kv = re.search(
+                    r"(?:[（(][ivxIVX\d]+[）)])?\s*([^（(）)作为，,；;]{2,26}?)\s*作为(?:发行人|发行银行|管理人|受托人|受托方|托管人)",
+                    inst_val,
+                )
+                if m_mgr_kv:
+                    inst_raw_kv = m_mgr_kv.group(1).strip()
+        elif "prod" in blk:
+            # 若正文 KV 块未单独列“发行机构”行，但紧邻上文或产品名本身含具体银行（如泉阳泉），自动提取受托机构
+            prod_pos = blk.get("_prod_start", blk["_start"])
+            pre_win = line_body[max(0, prod_pos - 420) : prod_pos]
+            m_pre_inst = re.search(rf"(?:向|与|在|通过|利用){_INST_PAT}", pre_win) or re.search(_INST_PAT, pre_win)
+            if m_pre_inst:
+                inst_raw_kv = re.sub(r"^(?:本公司|公司|子公司|全资子公司|控股子公司)?(?:向|与|在|通过|利用)", "", m_pre_inst.group(1)).strip()
+            else:
+                m_pn_inst = re.match(_INST_PAT, blk["prod"])
+                if m_pn_inst:
+                    inst_raw_kv = m_pn_inst.group(1).strip()
+                elif last_inst_raw_kv:
+                    inst_raw_kv = last_inst_raw_kv
+
+        if not inst_raw_kv:
+            continue
+        last_inst_raw_kv = inst_raw_kv
+
         inst_raw = inst_raw_kv
-        prod_name = re.split(r"[（(][一二三四五六七八九十\d]+[）)]", kv_prod.group(1))[0].strip() if kv_prod else ""
-        amt_raw = kv_amt.group(1)
+        prod_name = re.split(r"[（(][一二三四五六七八九十\d]+[）)]", blk["prod"])[0].strip() if "prod" in blk else ""
+        amt_raw = blk["amt"]
         amount_wan, currency = parse_amount_wan(amt_raw)
-        if amount_wan is not None:
-            inst_type, inst_main, branch_name = normalize_institution(inst_raw, full_text)
-            y_disp, y_min, y_max = parse_yield_rate(kv_rate.group(1) if kv_rate else "")
-            s_disp, s_iso = parse_single_date(kv_start.group(1) if kv_start else "")
-            e_disp, e_iso = parse_single_date(kv_end.group(1) if kv_end else "")
-            term_raw = kv_term.group(1) if kv_term else ""
-            # 优先解析显式起止日期区间（如 泉阳泉“交易日期：2026年7月6日起至2026年8月20日止”）及“起息日：...，到期日：...”
-            if kv_range and (not s_iso or not e_iso):
-                r_s, r_e, r_e_iso, r_t = parse_date_range(kv_range.group(1))
-                if r_s:
-                    s_disp = s_disp or r_s
-                    s_iso = s_iso or r_s
-                if r_e_iso:
-                    e_disp = e_disp or r_e
-                    e_iso = e_iso or r_e_iso
-                elif r_t and not term_raw:
-                    term_raw = r_t
-            if term_raw and (not s_iso or not e_iso):
-                r_s, r_e, r_e_iso, r_t = parse_date_range(term_raw)
-                if r_s and r_e_iso:
-                    s_disp = s_disp or r_s
-                    s_iso = s_iso or r_s
-                    e_disp = e_disp or r_e
-                    e_iso = e_iso or r_e_iso
-                    term_raw = r_t
-                elif r_s and r_t:
-                    # 如深高速“自2026年7月24日起计188天”
-                    s_disp = r_s
-                    s_iso = r_s
-                    term_raw = r_t
-            if not e_iso and s_iso and term_raw:
-                e_iso = estimate_end_date(s_iso, term_raw)
-                if e_iso and not e_disp:
-                    e_disp = f"{e_iso}(按{term_raw}推算)"
-            rec_type = "到期赎回" if (ann.get("ann_category") == "到期赎回" or kv_income) else "本次新购"
-            income_wan = parse_income_wan(kv_income.group(1), "", amount_wan) if kv_income else None
-            prose_pt = normalize_product_type(prod_name, "")
-            prose_fs = normalize_fund_source(full_text[:1500], ann.get("fund_source_hint", ""))
-            rec = {
-                "announcement_id": ann["announcement_id"],
-                "sec_code": ann["sec_code"],
-                "sec_name": ann["sec_name"],
-                "company_name": company_name,
-                "market": ann["market"],
-                "announce_date": ann["announce_date"],
-                "entrusting_party": company_name,
-                "record_type": rec_type,
-                "maturity_status": compute_maturity_status(rec_type, e_disp, e_iso, term_raw),
-                "institution_raw": inst_raw,
-                "institution_type": inst_type,
-                "institution_main": inst_main or inst_raw,
-                "branch_name": branch_name,
-                "product_name": prod_name,
-                "product_type": prose_pt,
-                "product_type_raw": "",
-                "risk_level": normalize_risk_level(
-                    kv_risk.group(1) if kv_risk else "", prose_pt, "", prod_name, inst_type, prose_fs
-                ),
-                "amount_wan": amount_wan,
-                "amount_raw": amt_raw,
-                "currency": currency,
-                "yield_rate_raw": y_disp,
-                "yield_min": y_min,
-                "yield_max": y_max,
-                "actual_income_wan": income_wan,
-                "actual_yield_pct": None,
-                "start_date": s_disp,
-                "end_date": e_disp or term_raw,
-                "end_date_iso": e_iso,
-                "term_raw": term_raw,
-                "fund_source": prose_fs,
-                "section_title": "正文键值对提取",
-                "pdf_url": ann["pdf_url"],
-                "ann_title": ann["title"],
-                "parse_method": "prose_regex",
-            }
-            rec["_dup_seq"] = 0
-            rec["fingerprint"] = make_fingerprint(rec)
-            rec.pop("_dup_seq", None)
-            records.append(rec)
-            return records
+        if amount_wan is None:
+            continue
+
+        inst_type, inst_main, branch_name = normalize_institution(inst_raw, full_text)
+        y_disp, y_min, y_max = parse_yield_rate(blk.get("rate", ""))
+        s_disp, s_iso = parse_single_date(blk.get("start", ""))
+        e_disp, e_iso = parse_single_date(blk.get("end", ""))
+        term_raw = blk.get("term", "")
+        # 优先解析显式起止日期区间（如 泉阳泉“交易日期：2026年7月6日起至2026年8月20日止”）及“起息日：...，到期日：...”
+        if blk.get("range") and (not s_iso or not e_iso):
+            r_s, r_e, r_e_iso, r_t = parse_date_range(blk["range"])
+            if r_s:
+                s_disp = s_disp or r_s
+                s_iso = s_iso or r_s
+            if r_e_iso:
+                e_disp = e_disp or r_e
+                e_iso = e_iso or r_e_iso
+            elif r_t and not term_raw:
+                term_raw = r_t
+        if term_raw and (not s_iso or not e_iso):
+            r_s, r_e, r_e_iso, r_t = parse_date_range(term_raw)
+            if r_s and r_e_iso:
+                s_disp = s_disp or r_s
+                s_iso = s_iso or r_s
+                e_disp = e_disp or r_e
+                e_iso = e_iso or r_e_iso
+                term_raw = r_t
+            elif r_s and r_t:
+                # 如深高速“自2026年7月24日起计188天”
+                s_disp = r_s
+                s_iso = r_s
+                term_raw = r_t
+        if not e_iso and s_iso and term_raw:
+            e_iso = estimate_end_date(s_iso, term_raw)
+            if e_iso and not e_disp:
+                e_disp = f"{e_iso}(按{term_raw}推算)"
+        kv_inc_val = blk.get("income", "")
+        rec_type = "到期赎回" if (ann.get("ann_category") == "到期赎回" or kv_inc_val) else "本次新购"
+        income_wan = parse_income_wan(kv_inc_val, "", amount_wan) if kv_inc_val else None
+        prose_pt = normalize_product_type(prod_name, "")
+        prose_fs = normalize_fund_source(full_text[:1500], ann.get("fund_source_hint", ""))
+        rec = {
+            "announcement_id": ann["announcement_id"],
+            "sec_code": ann["sec_code"],
+            "sec_name": ann["sec_name"],
+            "company_name": company_name,
+            "market": ann["market"],
+            "announce_date": ann["announce_date"],
+            "entrusting_party": company_name,
+            "record_type": rec_type,
+            "maturity_status": compute_maturity_status(rec_type, e_disp, e_iso, term_raw),
+            "institution_raw": inst_raw,
+            "institution_type": inst_type,
+            "institution_main": inst_main or inst_raw,
+            "branch_name": branch_name,
+            "product_name": prod_name,
+            "product_type": prose_pt,
+            "product_type_raw": "",
+            "risk_level": normalize_risk_level(
+                blk.get("risk", ""), prose_pt, "", prod_name, inst_type, prose_fs
+            ),
+            "amount_wan": amount_wan,
+            "amount_raw": amt_raw,
+            "currency": currency,
+            "yield_rate_raw": y_disp,
+            "yield_min": y_min,
+            "yield_max": y_max,
+            "actual_income_wan": income_wan,
+            "actual_yield_pct": None,
+            "start_date": s_disp,
+            "end_date": e_disp or term_raw,
+            "end_date_iso": e_iso,
+            "term_raw": term_raw,
+            "fund_source": prose_fs,
+            "section_title": "正文键值对提取",
+            "pdf_url": ann["pdf_url"],
+            "ann_title": ann["title"],
+            "parse_method": "prose_regex",
+        }
+        rec.pop("_dup_seq", None)
+        base_k = make_fingerprint(rec)
+        kv_dup_counter[base_k] = kv_dup_counter.get(base_k, 0) + 1
+        rec["_dup_seq"] = kv_dup_counter[base_k] - 1
+        rec["fingerprint"] = make_fingerprint(rec)
+        rec.pop("_dup_seq", None)
+        records.append(rec)
+
+    if records:
+        return records
 
     # 2. 句式A：“向/在/与/利用XX银行(XX支行)购买/认购/赎回...金额XX万元”（如神驰机电）
     # 3. 句式B：“使用...资金XX万元购买/认购/存入XX银行(XX支行)单位大额存单...”（如南京医药、蔚蓝锂芯）
@@ -2248,22 +2427,55 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
         r"[^。；]{0,16}?(?:购买|认购|办理|存入)了?([^。；，,]{0,40})"
     )
 
-    matches: List[Tuple[int, int, str, str, str]] = []
-    for m in pat_a.finditer(clean_body):
-        matches.append((m.start(), m.end(), m.group(1), f"{m.group(2)}{m.group(3)}", ""))
-    if not matches:
-        for m in pat_d.finditer(clean_body):
-            matches.append((m.start(), m.end(), m.group(3), f"{m.group(1)}{m.group(2)}", m.group(4)))
-    if not matches:
-        for m in pat_b.finditer(clean_body):
-            matches.append((m.start(), m.end(), m.group(3), f"{m.group(1)}{m.group(2)}", m.group(4)))
-    if not matches:
-        for m in pat_c.finditer(clean_body):
-            matches.append((m.start(), m.end(), m.group(1), f"{m.group(2)}{m.group(3)}", ""))
+    quota_block_kws = (
+        "不超过", "额度", "拟使用", "授权董事长", "授权管理层", "授权经营", "授权期限",
+        "授权财务", "授权有效期", "授权额度", "审议通过", "最高额",
+        "十二个月", "12个月", "尚未到期", "未到期余额", "单日最高", "前次", "合并计算",
+    )
+    bad_inst_kws = (
+        "累计", "个月", "募集资金", "自有资金", "购买理财", "闲置", "网上银行",
+        "委托理财", "投资理财", "银行理财", "结构性理财", "券商理财", "现金管理",
+    )
 
+    def _pass_sentence_filter(ms_pos: int, inst_cand: str) -> bool:
+        sl = max(clean_body.rfind("。", 0, ms_pos), clean_body.rfind("；", 0, ms_pos))
+        sr_cands = [p for p in (clean_body.find("。", ms_pos), clean_body.find("；", ms_pos)) if p != -1]
+        sr = min(sr_cands) if sr_cands else len(clean_body)
+        sent = clean_body[sl + 1 : sr]
+        if any(q in sent for q in quota_block_kws):
+            return False
+        has_act = any(a in sent for a in ("购买了", "认购了", "已赎回", "到期赎回", "收回本金", "办理了"))
+        if (not has_act) and any(q in sent for q in ("累计", "截至本公告")):
+            return False
+        if any(bad in inst_cand for bad in bad_inst_kws):
+            return False
+        return True
+
+    matches: List[Tuple[int, int, str, str, str]] = []
+
+    def _add_if_valid(ms_pos: int, me_pos: int, inst_cand: str, amt_cand: str, tail_cand: str) -> None:
+        if any(not (me_pos <= ems or ms_pos >= eme) for ems, eme, _, _, _ in matches):
+            return
+        if not _pass_sentence_filter(ms_pos, inst_cand):
+            return
+        matches.append((ms_pos, me_pos, inst_cand, amt_cand, tail_cand))
+
+    for m in pat_a.finditer(clean_body):
+        _add_if_valid(m.start(), m.end(), m.group(1), f"{m.group(2)}{m.group(3)}", "")
+    for m in pat_d.finditer(clean_body):
+        _add_if_valid(m.start(), m.end(), m.group(3), f"{m.group(1)}{m.group(2)}", m.group(4))
+    for m in pat_b.finditer(clean_body):
+        _add_if_valid(m.start(), m.end(), m.group(3), f"{m.group(1)}{m.group(2)}", m.group(4))
+    for m in pat_c.finditer(clean_body):
+        _add_if_valid(m.start(), m.end(), m.group(1), f"{m.group(2)}{m.group(3)}", "")
+
+    matches.sort(key=lambda x: x[0])
+    sent_dup_counter: Dict[str, int] = {}
     for idx, (ms, me, inst_raw, amt_raw, tail_prod) in enumerate(matches):
-        span_start = max(0, ms - 45)
-        span_end = min(len(clean_body), me + 280)
+        prev_bound = matches[idx - 1][1] if idx > 0 else 0
+        next_bound = matches[idx + 1][0] if idx + 1 < len(matches) else len(clean_body)
+        span_start = max(prev_bound, ms - 45)
+        span_end = min(next_bound, me + 280)
         snippet = clean_body[span_start:span_end]
         # 仅在当前句（以句号/分号为界）内检查额度/授权拦截词，避免上一段“上述额度可滚动使用。”或“根据上述决议授权，”误杀真实交易！
         rel_pos = ms - span_start
@@ -2271,20 +2483,25 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
         sent_r_cand = [p for p in (snippet.find("。", rel_pos), snippet.find("；", rel_pos)) if p != -1]
         sent_r = min(sent_r_cand) if sent_r_cand else len(snippet)
         cur_sent = snippet[sent_l + 1 : sent_r]
+        # 严控单笔交易属性提取边界：默认限于当前句；仅当紧随下一句显式指代“上述/该产品/该笔/本产品”且不含新交易/新机构时才纳入
+        tx_snippet = cur_sent
+        if sent_r < len(snippet):
+            after_cur = snippet[sent_r + 1 :]
+            ns_r_cand = [p for p in (after_cur.find("。"), after_cur.find("；")) if p != -1]
+            next_sent = after_cur[: min(ns_r_cand)] if ns_r_cand else after_cur
+            if (
+                next_sent
+                and any(ref in next_sent for ref in ("上述", "该产品", "该笔", "本产品", "该理财", "该存款"))
+                and not any(k in next_sent for k in ("此外", "另外", "另公司", "另一", "前期", "二、", "三、", "四、"))
+                and not re.search(_INST_PAT, next_sent)
+            ):
+                tx_snippet = f"{cur_sent}。{next_sent}"
         has_real_action = any(a in cur_sent for a in ("购买了", "认购了", "已赎回", "到期赎回", "收回本金", "办理了"))
-        quota_block_kws = (
-            "不超过", "额度", "拟使用", "授权董事长", "授权管理层", "授权经营", "授权期限",
-            "授权财务", "授权有效期", "授权额度", "审议通过", "最高额",
-            "十二个月", "12个月", "尚未到期", "未到期余额", "单日最高", "前次", "合并计算",
-        )
         if any(q in cur_sent for q in quota_block_kws):
             continue
         if (not has_real_action) and any(q in cur_sent for q in ("累计", "截至本公告")):
             continue
-        if any(
-            bad in inst_raw
-            for bad in ("累计", "个月", "募集资金", "自有资金", "购买理财", "闲置", "网上银行", "委托理财", "投资理财", "银行理财", "结构性理财", "券商理财", "现金管理")
-        ):
+        if any(bad in inst_raw for bad in bad_inst_kws):
             continue
         amount_wan, currency = parse_amount_wan(amt_raw)
         if amount_wan is None or amount_wan <= 0:
@@ -2296,22 +2513,23 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
         if tail_clean and any(kw in tail_clean for kw in ("存单", "存款", "理财", "凭证", "计划", "基金", "回购", "信托", "期")):
             prod_name = re.split(r"[（(](?:到期不赎回|具体内容|详见)", tail_clean)[0].strip("“”\"《》 ")
         if not prod_name:
-            for qm in re.finditer(r"(?<!简称)[“《\"]([^”》\"]{2,45})[”》\"]", snippet):
+            for qm in re.finditer(r"(?<!简称)[“《\"]([^”》\"]{2,45})[”》\"]", tx_snippet):
                 cand = qm.group(1)
                 if cand != "公司" and not cand.endswith(("公司", "有限", "公告", "议案", "证券报", "时报", "日报")):
                     prod_name = cand
                     break
         if not prod_name or len(prod_name) < 2:
             for kw in ("结构性存款", "大额存单", "通知存款", "定期存款", "协定存款", "收益凭证", "国债逆回购", "理财产品"):
-                if kw in snippet:
+                if kw in tx_snippet:
                     prod_name = kw
                     break
 
-        rate_m = re.search(r"(?:收益率|年化|利率)(?:（年化）|\(年化\))?[^\d]{0,8}([\d.]+%?(?:\s*[-~至—/或]\s*[\d.]+%?)?)", snippet)
+        rate_m = re.search(r"(?:收益率|年化|利率)(?:（年化）|\(年化\))?[^\d]{0,8}([\d.]+%?(?:\s*[-~至—/或]\s*[\d.]+%?)?)", tx_snippet)
         y_disp, y_min, y_max = parse_yield_rate(rate_m.group(1) if rate_m else "")
 
         # 剔除“具体内容详见公司2024年12月17日...公告”中的索引公告日期，防止误当到期日
-        snippet_dates = re.sub(r"(?:具体内容)?详见公司(?:于)?20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?[^。；]{0,60}", "", snippet)
+        snippet_dates = re.sub(r"(?:具体内容)?详见公司(?:于)?20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?[^。；]{0,60}", "", tx_snippet)
+        rel_pos_tx = max(0, ms - (span_start + sent_l + 1))
         s_m = re.search(r"(?:起息日|起始日|购买日|认购日)(?:为)?(20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?)", snippet_dates)
         e_m = re.search(
             r"(?:(?:到期日|终止日|赎回日)(?:为)?(20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?)|(?:已于|于)(20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?)(?:到期)?赎回)",
@@ -2322,7 +2540,7 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
             s_disp, s_iso = parse_single_date(s_m.group(1)) if s_m else ("", "")
             e_disp, e_iso = parse_single_date(e_m_val) if e_m_val else ("", "")
             if not s_disp:
-                d_before = re.findall(r"20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?", snippet_dates[: max(0, rel_pos + 30)])
+                d_before = re.findall(r"20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?", snippet_dates[: max(0, rel_pos_tx + 30)])
                 if d_before:
                     s_disp, s_iso = parse_single_date(d_before[-1])
         else:
@@ -2343,18 +2561,18 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
 
         inc_m = re.search(
             r"(?:实际收益|获得收益|获得理财收益|取得理财收益|实现收益|收到相应收益|并获得收益|理财收益|投资收益|利息)[^\d]{0,10}([\d,.]+)\s*(万元|元)",
-            snippet,
+            tx_snippet,
         )
         income_wan = parse_income_wan(f"{inc_m.group(1)}{inc_m.group(2)}", "", amount_wan) if inc_m else None
 
-        is_redeem = any(k in snippet for k in ("已赎回", "到期赎回", "到期收回", "到期兑付", "已收回本金", "收回本金", "赎回，收回", "赎回上述")) or (income_wan is not None) or (ann.get("ann_category") == "到期赎回")
+        is_redeem = any(k in tx_snippet for k in ("已赎回", "到期赎回", "到期收回", "到期兑付", "已收回本金", "收回本金", "赎回，收回", "赎回上述")) or (income_wan is not None) or (ann.get("ann_category") == "到期赎回")
         rec_type = "到期赎回" if is_redeem else "本次新购"
         inst_type, inst_main, branch_name = normalize_institution(inst_raw, full_text)
         sn_pt = normalize_product_type(prod_name, "")
-        sn_fs = normalize_fund_source(snippet, ann.get("fund_source_hint", ""))
+        sn_fs = normalize_fund_source(tx_snippet, ann.get("fund_source_hint", ""))
         sn_risk_m = re.search(
             r"(?:产品风险等级|产品风险评级|内部风险评级|风险评定等级|风险等级|风险评级|风险水平|风险级别|产品风险)(?:评定为|评级为|为|[：:])([^\n。；;，,]{1,28})",
-            snippet,
+            tx_snippet,
         )
 
         rec = {
@@ -2395,7 +2613,10 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
             "ann_title": ann["title"],
             "parse_method": "prose_regex",
         }
-        rec["_dup_seq"] = idx
+        rec.pop("_dup_seq", None)
+        base_k = make_fingerprint(rec)
+        sent_dup_counter[base_k] = sent_dup_counter.get(base_k, 0) + 1
+        rec["_dup_seq"] = sent_dup_counter[base_k] - 1
         rec["fingerprint"] = make_fingerprint(rec)
         rec.pop("_dup_seq", None)
         records.append(rec)
@@ -2407,7 +2628,9 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
         pat_e = re.compile(
             r"(?:购买|认购)了?[“《\"]([^”》\"]{4,48})[”》\"][^。]{0,65}?(?:金额|本金)(?:为)?(?:人民币)?([\d,.]+)\s*(万元|亿元|元)"
         )
-        for idx, m in enumerate(pat_e.finditer(clean_body)):
+        e_matches = list(pat_e.finditer(clean_body))
+        fallback_dup_counter: Dict[str, int] = {}
+        for idx, m in enumerate(e_matches):
             prod_name = m.group(1).strip()
             if prod_name.endswith(("公司", "有限", "公告", "议案")):
                 continue
@@ -2415,8 +2638,11 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
             amount_wan, currency = parse_amount_wan(amt_raw)
             if amount_wan is None or amount_wan <= 0:
                 continue
-            span_start = max(0, m.start() - 45)
-            span_end = min(len(clean_body), m.end() + 340)
+            prev_e_end = e_matches[idx - 1].end() if idx > 0 else 0
+            next_e_start = e_matches[idx + 1].start() if idx + 1 < len(e_matches) else len(clean_body)
+            sent_l_e = max(clean_body.rfind("。", prev_e_end, m.start()), clean_body.rfind("；", prev_e_end, m.start()))
+            span_start = max(prev_e_end, sent_l_e + 1 if sent_l_e != -1 else m.start() - 45)
+            span_end = min(next_e_start, m.end() + 340)
             snippet = clean_body[span_start:span_end]
             snippet_dates = re.sub(r"(?:具体内容)?详见公司(?:于)?20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?[^。；]{0,70}", "", snippet)
             s_m = re.search(r"(?:起息日|起始日|购买日|认购日)(?:为)?(20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?)", snippet_dates)
@@ -2479,7 +2705,10 @@ def _extract_from_prose(ann: Dict[str, Any], company_name: str, full_text: str) 
                 "ann_title": ann["title"],
                 "parse_method": "prose_regex",
             }
-            rec["_dup_seq"] = idx
+            rec.pop("_dup_seq", None)
+            base_k = make_fingerprint(rec)
+            fallback_dup_counter[base_k] = fallback_dup_counter.get(base_k, 0) + 1
+            rec["_dup_seq"] = fallback_dup_counter[base_k] - 1
             rec["fingerprint"] = make_fingerprint(rec)
             rec.pop("_dup_seq", None)
             records.append(rec)
@@ -2545,8 +2774,29 @@ def _merge_and_enrich_summary_records(
                     return False
         return True
 
+    generic_prod_names = {
+        "", "未披露", "理财产品", "银行理财", "结构性存款", "大额存单", "通知存款",
+        "定期存款", "协定存款", "收益凭证", "国债逆回购", "货币基金", "现金管理产品", "存款",
+    }
+
+    code_token_re = re.compile(r"[A-Za-z0-9]+(?:[-_/][A-Za-z0-9]+)*|[一二三四五六七八九十]+(?:期|号|款)")
+
+    def _products_compatible(p_prod: str, s_prod: str) -> bool:
+        if p_prod in generic_prod_names or s_prod in generic_prod_names:
+            return True
+        if p_prod == s_prod:
+            return True
+        if p_prod in s_prod or s_prod in p_prod:
+            p_codes = [t.upper() for t in code_token_re.findall(p_prod)]
+            s_codes = [t.upper() for t in code_token_re.findall(s_prod)]
+            if p_codes and s_codes and p_codes != s_codes:
+                return False
+            return True
+        return False
+
     for srec in summary_records:
         s_amt = srec.get("amount_wan")
+        s_curr = (srec.get("currency") or "人民币").strip() or "人民币"
         s_inst = clean_text(srec.get("institution_main") or "")
         s_prod = clean_text(srec.get("product_name") or "")
         s_type = srec.get("record_type") or ""
@@ -2558,21 +2808,26 @@ def _merge_and_enrich_summary_records(
                 continue
             if prec.get("record_type") != s_type:
                 continue
+            p_curr = (prec.get("currency") or "人民币").strip() or "人民币"
+            if p_curr != s_curr:
+                continue
             p_amt = prec.get("amount_wan")
             if p_amt is None or s_amt is None or abs(float(p_amt) - float(s_amt)) > 0.05:
                 continue
             p_inst = clean_text(prec.get("institution_main") or "")
             if p_inst and s_inst and p_inst != "未披露" and s_inst != "未披露" and p_inst != s_inst:
                 continue
+            p_prod = clean_text(prec.get("product_name") or "")
+            if not _products_compatible(p_prod, s_prod):
+                continue
             if not _dates_compatible(prec, srec):
                 continue
 
             score = 10
-            p_prod = clean_text(prec.get("product_name") or "")
             if p_prod and s_prod:
                 if p_prod == s_prod:
                     score += 50
-                elif p_prod[:8] == s_prod[:8] or (p_prod in s_prod) or (s_prod in p_prod):
+                elif (p_prod in s_prod) or (s_prod in p_prod):
                     score += 30
             if (prec.get("branch_name") or "") == (srec.get("branch_name") or ""):
                 score += 10
@@ -2786,6 +3041,8 @@ def parse_pdf_announcement(
             try:
                 pb_tables = _extract_tables_pdfplumber(pdf_bytes)
                 if pb_tables:
+                    if is_trad:
+                        pb_tables = _normalize_tables_t2s(pb_tables)
                     records = run_table_pipeline(pb_tables)
             except Exception:
                 pass
@@ -2795,7 +3052,8 @@ def parse_pdf_announcement(
             return (company_name, "parsed", f"专项报告提取{len(records)}条记录", records)
         return (company_name, "skipped", "专项报告无逐笔现金管理明细表", [])
 
-    # 提前识别纯额度授权公告，避免在无任何交易明细表的PDF上浪费慢速 pdfplumber 解析
+    # 提前识别纯额度授权公告，避免在无任何交易明细表的PDF上浪费慢速 pdfplumber 解析；
+    # 但必须先尝试正文提取，防止“授权背景 + 正文具体认购”的无表公告被误判为 quota_only
     if (
         not records
         and _looks_like_quota_only(ann["title"], full_text)
@@ -2804,7 +3062,11 @@ def parse_pdf_announcement(
             for k in ("认购金额", "购买金额", "受托方", "受托人", "产品名称", "理财产品名称", "起息日", "到期日")
         )
     ):
-        return (company_name, "quota_only", "额度授权/审议类公告，无具体购买明细", [])
+        prose_recs = _extract_from_prose(ann, company_name, full_text)
+        if prose_recs:
+            records = prose_recs
+        else:
+            return (company_name, "quota_only", "额度授权/审议类公告，无具体购买明细", [])
 
     if not records:
         try:
@@ -2816,11 +3078,75 @@ def parse_pdf_announcement(
         except Exception:
             pass
 
-    if not records and _looks_like_quota_only(ann["title"], full_text):
-        return (company_name, "quota_only", "额度授权/审议类公告，无具体购买明细", [])
-
     if not records:
         records = _extract_from_prose(ann, company_name, full_text)
+    else:
+        # 组合公告补提：若表内仅提取到单一交易方向（仅新购或仅赎回），尝试从正文补充另一方向的交易，并避免与表内已有记录重复
+        primary_types = {
+            r.get("record_type")
+            for r in records
+            if not str(r.get("parse_method") or "").endswith("_summary12m")
+        }
+        want_redeem = ("到期赎回" not in primary_types) and any(
+            k in full_text for k in ("赎回", "收回本金", "到期收回", "到期兑付")
+        )
+        want_buy = ("本次新购" not in primary_types) and any(
+            k in full_text for k in ("本次购买", "继续购买", "新购", "本次认购", "继续进行", "购买了", "认购了")
+        )
+        if want_redeem or want_buy:
+            prose_extra = _extract_from_prose(ann, company_name, full_text)
+            table_records = list(records)
+            used_table_idx = set()
+            generic_prods = {
+                "", "未披露", "理财产品", "银行理财", "结构性存款", "大额存单", "通知存款",
+                "定期存款", "协定存款", "收益凭证", "国债逆回购", "货币基金", "现金管理产品", "存款",
+            }
+            for pr in prose_extra:
+                prt = pr.get("record_type")
+                if prt in primary_types:
+                    continue
+                if prt == "到期赎回" and not want_redeem:
+                    continue
+                if prt == "本次新购" and not want_buy:
+                    continue
+                p_curr = (pr.get("currency") or "人民币").strip() or "人民币"
+                p_inst = clean_text(pr.get("institution_main") or "")
+                p_amt = pr.get("amount_wan")
+                p_prod = clean_text(pr.get("product_name") or "")
+                p_inc = pr.get("actual_income_wan")
+                is_dup = False
+                for idx, er in enumerate(table_records):
+                    if idx in used_table_idx:
+                        continue
+                    if er.get("record_type") != prt:
+                        continue
+                    e_curr = (er.get("currency") or "人民币").strip() or "人民币"
+                    if e_curr != p_curr:
+                        continue
+                    e_inst = clean_text(er.get("institution_main") or "")
+                    if e_inst and p_inst and e_inst != "未披露" and p_inst != "未披露" and e_inst != p_inst:
+                        continue
+                    e_amt = er.get("amount_wan")
+                    if e_amt is None or p_amt is None or abs(float(e_amt) - float(p_amt)) > 0.05:
+                        continue
+                    e_prod = clean_text(er.get("product_name") or "")
+                    if (
+                        e_prod not in generic_prods
+                        and p_prod not in generic_prods
+                        and e_prod != p_prod
+                    ):
+                        continue
+                    e_inc = er.get("actual_income_wan")
+                    if e_inc is not None and p_inc is not None and abs(float(e_inc) - float(p_inc)) > 0.05:
+                        continue
+                    is_dup = True
+                    used_table_idx.add(idx)
+                    break
+                if not is_dup:
+                    records.append(pr)
+
+    if not records and _looks_like_quota_only(ann["title"], full_text):
+        return (company_name, "quota_only", "额度授权/审议类公告，无具体购买明细", [])
 
     if not records and llm_fallback_fn is not None:
         try:

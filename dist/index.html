@@ -478,7 +478,7 @@
     .pager { justify-content: flex-start; }
   }
 </style>
-<script>window.__STATIC_MODE__ = true; window.__DATA_VER__ = "202612030547";</script>
+<script>window.__STATIC_MODE__ = true; window.__DATA_VER__ = "202612031617";</script>
 </head>
 <body>
 
@@ -1018,6 +1018,7 @@ const state = {
   // Static mode in-memory store
   staticReady: false,
   staticRecords: [],
+  staticMaturityDate: '',
   staticMeta: null,
   lastFilteredStatic: [],
 };
@@ -1044,12 +1045,37 @@ function getBjTodayStr(offsetDays = 0) {
   return `${y}-${m}-${day}`;
 }
 
+function refreshStaticMaturity(today) {
+  if (state.staticMaturityDate === today) return;
+  state.staticMaturityDate = today;
+  for (const r of state.staticRecords) {
+    const end = r.end_date_iso;
+    if (r.record_type !== '本次新购' || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end > today) continue;
+    if (r.maturity_status === '随时可转让/赎回') {
+      const display = (r.end_date || '').trim();
+      if (!display.startsWith(end) || /^[0-9]|推算|[（(\s]约(?!定)/.test(display.slice(end.length))) continue;
+      const parsed = new Date(end + 'T00:00:00Z');
+      if (end.startsWith('0000-') || !Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== end) continue;
+    } else if (r.maturity_status !== '存续中' && r.maturity_status !== '未知') {
+      continue;
+    }
+    r.maturity_status = '已到期';
+  }
+  state.lastFilteredStatic = null;
+}
+
 /* ==================== STATIC ENGINE (Cloud Zero-Backend Mode) ==================== */
+async function fetchJson(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(String(response.status));
+  return response.json();
+}
+
 async function initStaticData() {
   if (state.staticReady) return;
   const [recJson, metaJson] = await Promise.all([
-    fetch(`./data/records.json?v=${DATA_VER}`).then(r => r.json()),
-    fetch(`./data/meta.json?v=${DATA_VER}`).then(r => r.json()),
+    fetchJson(`./data/records.json?v=${DATA_VER}`),
+    fetchJson(`./data/meta.json?v=${DATA_VER}`),
   ]);
   const todayStr = getBjTodayStr(0);
   let recs;
@@ -1092,15 +1118,12 @@ async function initStaticData() {
         fund_source: dGet(a[21]),
         pdf_url: a[22] ? (a[22].startsWith('http') ? a[22] : pdfPre + a[22]) : '',
         risk_level: a.length > 23 ? dGet(a[23]) : '',
+        institution_raw: a.length > 24 ? dGet(a[24]) : '',
+        source_parse_status: a.length > 25 ? dGet(a[25]) : '',
       };
-      if (obj.record_type === '本次新购' && obj.end_date_iso) {
-        if ((obj.maturity_status === '存续中' || obj.maturity_status === '未知') && obj.end_date_iso <= todayStr) {
-          obj.maturity_status = '已到期';
-        }
-      }
       obj._search = [
         obj.company_name, obj.sec_name, obj.sec_code, obj.province, obj.city,
-        obj.institution_main, obj.branch_name, obj.product_name
+        obj.institution_main, obj.branch_name, obj.institution_raw, obj.product_name
       ].filter(Boolean).join('|').toLowerCase();
       return obj;
     });
@@ -1109,20 +1132,15 @@ async function initStaticData() {
     recs = (recJson.rows || []).map((arr, idx) => {
       const obj = { id: idx + 1 };
       for (let i = 0; i < fields.length; i++) obj[fields[i]] = arr[i];
-      // 按浏览器当日北京时间动态校准存续/已到期状态
-      if (obj.record_type === '本次新购' && obj.end_date_iso) {
-        if ((obj.maturity_status === '存续中' || obj.maturity_status === '未知') && obj.end_date_iso <= todayStr) {
-          obj.maturity_status = '已到期';
-        }
-      }
       obj._search = [
         obj.company_name, obj.sec_name, obj.sec_code, obj.province, obj.city,
-        obj.institution_main, obj.branch_name, obj.product_name
+        obj.institution_main, obj.branch_name, obj.institution_raw, obj.product_name
       ].filter(Boolean).join('|').toLowerCase();
       return obj;
     });
   }
   state.staticRecords = recs;
+  refreshStaticMaturity(todayStr);
   state.staticMeta = metaJson;
   state.staticReady = true;
 
@@ -1178,6 +1196,7 @@ function staticMatchList(records, f) {
   const minYld = f.min_yield !== undefined ? Number(f.min_yield) : null;
   const maxYld = f.max_yield !== undefined ? Number(f.max_yield) : null;
   const todayStr = getBjTodayStr(0);
+  refreshStaticMaturity(todayStr);
   const plus30 = getBjTodayStr(30);
   const plus7 = getBjTodayStr(7);
   const brLow = (f.branch_name || '').toLowerCase();
@@ -1224,7 +1243,9 @@ function staticMatchList(records, f) {
       if (y === null || y > maxYld) return false;
     }
     if (f.ann_from && (r.announce_date || '') < f.ann_from) return false;
-    if (f.ann_to && (r.announce_date || '') > f.ann_to) return false;
+    if (f.ann_to && (!r.announce_date || r.announce_date > f.ann_to)) return false;
+    if (f.start_from && (!r.start_date || r.start_date < f.start_from)) return false;
+    if (f.start_to && (!r.start_date || r.start_date > f.start_to)) return false;
     if (f.end_from && (!r.end_date_iso || r.end_date_iso < f.end_from)) return false;
     if (f.end_to && (!r.end_date_iso || r.end_date_iso > f.end_to)) return false;
     return true;
@@ -1266,9 +1287,15 @@ function staticSort(list, col, dir) {
   });
 }
 
+function disclosedInstitution(r) {
+  const name = (r.institution_main || '').trim();
+  return name === '未披露' ? '' : name;
+}
+
 function staticOverview() {
   const recs = state.staticRecords;
   const todayStr = getBjTodayStr(0);
+  refreshStaticMaturity(todayStr);
   const plus30 = getBjTodayStr(30);
   let buy=0, redeem=0, active=0, matured=0, flex=0, exp30=0, exp30Amt=0, buyAmt=0;
   let minD = '9999-99-99', maxD = '';
@@ -1276,7 +1303,7 @@ function staticOverview() {
   for (const r of recs) {
     const isRmb = !r.currency || r.currency === '人民币';
     if (r.sec_code) comps.add(r.sec_code);
-    if (r.institution_main) insts.add(r.institution_main);
+    if (disclosedInstitution(r)) insts.add(disclosedInstitution(r));
     if (r.announce_date && r.announce_date < minD) minD = r.announce_date;
     if (r.announce_date && r.announce_date > maxD) maxD = r.announce_date;
     if (r.record_type === '本次新购') { buy++; if (isRmb && r.amount_wan) buyAmt += r.amount_wan; }
@@ -1355,6 +1382,7 @@ function staticFilters(f) {
 }
 
 function staticQueryRecords(f, sortBy, sortDir, page, pageSize) {
+  refreshStaticMaturity(getBjTodayStr());
   if (page > 1 && state.lastFilteredStatic) {
     const start = (page - 1) * pageSize;
     return {
@@ -1370,7 +1398,7 @@ function staticQueryRecords(f, sortBy, sortDir, page, pageSize) {
   for (const r of sorted) {
     if ((!r.currency || r.currency === '人民币') && r.amount_wan) amt += r.amount_wan;
     if (r.sec_code) comps.add(r.sec_code);
-    if (r.institution_main) insts.add(r.institution_main);
+    if (disclosedInstitution(r)) insts.add(disclosedInstitution(r));
     const y = r.yield_max !== null ? r.yield_max : r.yield_min;
     if (y !== null) { ySum += y; yCnt++; }
   }
@@ -1399,7 +1427,8 @@ function staticRankings(recType, instType, limit = 60) {
     const ymin = r.yield_min !== null ? r.yield_min : r.yield_max;
     const ymax = r.yield_max !== null ? r.yield_max : r.yield_min;
 
-    if (r.institution_main) {
+    const inst = disclosedInstitution(r);
+    if (inst) {
       let x = instMap.get(r.institution_main);
       if (!x) { x = { institution_main: r.institution_main, institution_type: r.institution_type, deal_count: 0, comps: new Set(), total_amount_wan: 0, yMinS: 0, yMinC: 0, yMaxS: 0, yMaxC: 0 }; instMap.set(r.institution_main, x); }
       x.deal_count++; x.total_amount_wan += amt; x.comps.add(r.sec_code);
@@ -1409,7 +1438,7 @@ function staticRankings(recType, instType, limit = 60) {
     if (r.sec_code) {
       let x = compMap.get(r.sec_code);
       if (!x) { x = { sec_code: r.sec_code, sec_name: r.sec_name, company_name: r.company_name, market: r.market, province: r.province, city: r.city, deal_count: 0, insts: new Set(), total_amount_wan: 0, yMaxS: 0, yMaxC: 0 }; compMap.set(r.sec_code, x); }
-      x.deal_count++; x.total_amount_wan += amt; x.insts.add(r.institution_main);
+      x.deal_count++; x.total_amount_wan += amt; if (inst) x.insts.add(inst);
       if (ymax !== null) { x.yMaxS += ymax; x.yMaxC++; }
     }
     const pt = r.product_type || '其他';
@@ -1420,7 +1449,7 @@ function staticRankings(recType, instType, limit = 60) {
       if (ymin !== null) { x.yMinS += ymin; x.yMinC++; }
       if (ymax !== null) { x.yMaxS += ymax; x.yMaxC++; }
     }
-    if (r.branch_name && r.branch_name !== '未披露') {
+    if (inst && r.branch_name && r.branch_name !== '未披露') {
       const bk = `${r.institution_main}|${r.branch_name}`;
       let x = brMap.get(bk);
       if (!x) { x = { institution_main: r.institution_main, branch_name: r.branch_name, deal_count: 0, comps: new Set(), total_amount_wan: 0 }; brMap.set(bk, x); }
@@ -1469,7 +1498,8 @@ function crc32(bytes) {
   return (c ^ 0xFFFFFFFF) >>> 0;
 }
 function xmlEsc(v) {
-  return String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  return String(v ?? '').replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '')
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 function colRef(i) {
   let s = '', n = i + 1;
@@ -1584,7 +1614,7 @@ function riskBadge(rl) {
     'R5(高风险)': ['b-r5', 'R5 高风险'],
   };
   const pair = clsMap[v] || ['b-r0', v];
-  return `<span class="badge ${pair[0]} badge-click" title="点击按「${esc(v)}」筛选" onclick="quickFilterRisk('${esc(v)}')">${esc(pair[1])}</span>`;
+  return `<span class="badge ${pair[0]} badge-click" title="点击按「${esc(v)}」筛选" data-filter-risk="${esc(v)}">${esc(pair[1])}</span>`;
 }
 
 function updateMobileFilterBadge() {
@@ -1639,7 +1669,7 @@ function onMobileSortChange() {
 }
 
 async function loadOverview() {
-  const res = IS_STATIC ? staticOverview() : await fetch('/api/overview').then(r => r.json());
+  const res = IS_STATIC ? staticOverview() : await fetchJson('/api/overview');
   const r = res.records || {};
   const a = res.announcements || {};
   document.getElementById('kpiTotal').textContent = fmtInt(r.total_records);
@@ -1669,7 +1699,7 @@ async function loadFilterOptions(initSelects = true) {
     const p = getFilterParams();
     p.delete('sort_by');
     p.delete('sort_dir');
-    data = await fetch('/api/filters?' + p.toString()).then(r => r.json());
+    data = await fetchJson('/api/filters?' + p.toString());
   }
   if (initSelects) {
     const prodSel = document.getElementById('f_prod_type');
@@ -1751,12 +1781,12 @@ function renderInstCombo(keyword = '') {
   const current = (document.getElementById('f_inst_main').value || '').trim();
   const kw = keyword.trim().toLowerCase();
   const list = (state.allInstitutions || []).filter(x => !kw || x.name.toLowerCase().includes(kw));
-  let html = `<div class="combo-item reset-opt ${!current ? 'selected' : ''}" onmousedown="event.preventDefault();selectInstOption('')"><span>全部主机构（不限）</span><span class="cnt">清除筛选</span></div>`;
+  let html = `<div class="combo-item reset-opt ${!current ? 'selected' : ''}" data-inst-option=""><span>全部主机构（不限）</span><span class="cnt">清除筛选</span></div>`;
   if (!list.length) {
     html += `<div class="combo-item" style="color:var(--muted);cursor:default;">未找到匹配机构</div>`;
   } else {
     html += list.map(x =>
-      `<div class="combo-item ${current === x.name ? 'selected' : ''}" onmousedown="event.preventDefault();selectInstOption('${esc(x.name)}')"><span>${esc(x.name)}</span><span class="cnt">${x.count} 笔</span></div>`
+      `<div class="combo-item ${current === x.name ? 'selected' : ''}" data-inst-option="${esc(x.name)}"><span>${esc(x.name)}</span><span class="cnt">${x.count} 笔</span></div>`
     ).join('');
   }
   menu.innerHTML = html;
@@ -1780,9 +1810,30 @@ function selectInstOption(name) {
   searchRecords(1);
 }
 document.addEventListener('click', (e) => {
+  const target = e.target.closest?.('[data-filter-company], [data-filter-inst], [data-filter-region], [data-filter-risk]');
+  if (target) {
+    const data = target.dataset;
+    if (data.filterCompany !== undefined) quickFilterCompany(data.filterCompany);
+    else if (data.filterInst !== undefined) quickFilterInst(data.filterInst, data.filterBranch || '');
+    else if (data.filterRegion !== undefined) quickFilterRegion(data.filterRegion, data.filterCity || '');
+    else if (data.filterRisk !== undefined) quickFilterRisk(data.filterRisk);
+  }
   const wrap = document.getElementById('instComboWrap');
   if (wrap && !wrap.contains(e.target)) closeInstCombo();
 });
+document.addEventListener('mousedown', (e) => {
+  const option = e.target.closest?.('[data-inst-option]');
+  if (option) {
+    e.preventDefault();
+    selectInstOption(option.dataset.instOption);
+  }
+});
+
+function sourceStatusBadge(item) {
+  const status = item.source_parse_status;
+  return status === 'needs_review' || status === 'error'
+    ? `<span class="badge b-redeemed">${esc(status)}</span>` : '';
+}
 
 function renderTableRowsHtml(items, startIdx = 0) {
   return items.map((it, idx) => {
@@ -1798,8 +1849,8 @@ function renderTableRowsHtml(items, startIdx = 0) {
     const isMuni = prov && city && city.startsWith(prov);
     const regionCell = prov
       ? (isMuni
-          ? `<span class="click-link" onclick="quickFilterRegion('${esc(prov)}','')">${esc(city)}</span>`
-          : `<span class="click-link" onclick="quickFilterRegion('${esc(prov)}','')">${esc(prov)}</span>${city ? `<span class="sub-meta click-link" style="font-weight:400;" onclick="quickFilterRegion('${esc(prov)}','${esc(city)}')">${esc(city)}</span>` : ''}`)
+          ? `<span class="click-link" data-filter-region="${esc(prov)}" data-filter-city="">${esc(city)}</span>`
+          : `<span class="click-link" data-filter-region="${esc(prov)}" data-filter-city="">${esc(prov)}</span>${city ? `<span class="sub-meta click-link" style="font-weight:400;" data-filter-region="${esc(prov)}" data-filter-city="${esc(city)}">${esc(city)}</span>` : ''}`)
       : '<span style="color:#94a3b8;">-</span>';
     const amtDisp = it.amount_wan !== null
       ? `<strong>${fmtNum(it.amount_wan, 2)}</strong>${it.currency && it.currency !== '人民币' ? `<span class="sub-meta">${esc(it.currency)}</span>` : ''}`
@@ -1824,7 +1875,7 @@ function renderTableRowsHtml(items, startIdx = 0) {
       <td class="comp-col">
         <div class="comp-cell-row">
           <div class="comp-cell-main">
-            <span class="click-link comp-short" title="${esc(fullName || shortName)}" onclick="quickFilterCompany('${esc(shortName)}')">${esc(shortName)}</span>
+            <span class="click-link comp-short" title="${esc(fullName || shortName)}" data-filter-company="${esc(shortName)}">${esc(shortName)}</span>
             ${subComp}
           </div>
           <button type="button" class="heart-btn ${isFollowed ? 'active' : ''}" data-code="${esc(it.sec_code)}" data-name="${esc(shortName)}" title="${isFollowed ? '点击取消关注' : '点击关注该上市公司'}" onclick="toggleFollowCompany(event, this)">${HEART_SVG}</button>
@@ -1832,9 +1883,9 @@ function renderTableRowsHtml(items, startIdx = 0) {
       </td>
       <td class="ctr nowrap">${regionCell}</td>
       <td class="ctr">${recTypeBadge(it.record_type)}</td>
-      <td class="ctr">${statusBadge(it.maturity_status)}</td>
+      <td class="ctr">${statusBadge(it.maturity_status)} ${sourceStatusBadge(it)}</td>
       <td>
-        <span class="click-link" onclick="quickFilterInst('${esc(it.institution_main)}')">${esc(it.institution_main || '-')}</span>
+        <span class="click-link" data-filter-inst="${esc(it.institution_main)}">${esc(it.institution_main || '-')}</span>
         <span class="sub-meta">${esc(it.institution_type || '')}</span>
       </td>
       <td>${branchDisp}</td>
@@ -1875,17 +1926,18 @@ function renderMobileCardsHtml(items, startIdx = 0) {
       <div class="m-card-head">
         <div style="min-width:0;flex:1;">
           <div class="m-comp-title-row">
-            <div class="m-comp-name" onclick="quickFilterCompany('${esc(mShort)}')"><span class="m-rank-tag">#${rankNum}</span>${esc(mShort)}</div>
+            <div class="m-comp-name" data-filter-company="${esc(mShort)}"><span class="m-rank-tag">#${rankNum}</span>${esc(mShort)}</div>
             <button type="button" class="heart-btn ${isFollowed ? 'active' : ''}" data-code="${esc(it.sec_code)}" data-name="${esc(mShort)}" title="${isFollowed ? '点击取消关注' : '点击关注该上市公司'}" onclick="toggleFollowCompany(event, this)">${HEART_SVG}</button>
           </div>
           ${mFull ? `<div class="comp-full-sub">${esc(mFull)}</div>` : ''}
           <div class="m-comp-sub">
             <span>${esc(it.sec_code)} · ${esc(it.market)}</span>
-            ${regionText ? `<span class="m-region-chip" onclick="quickFilterRegion('${esc(prov)}','${esc(city)}')">${esc(regionText)}</span>` : ''}
+            ${regionText ? `<span class="m-region-chip" data-filter-region="${esc(prov)}" data-filter-city="${esc(city)}">${esc(regionText)}</span>` : ''}
           </div>
         </div>
         <div class="m-badges">
           ${statusBadge(it.maturity_status)}
+          ${sourceStatusBadge(it)}
           ${recTypeBadge(it.record_type)}
         </div>
       </div>
@@ -1894,7 +1946,7 @@ function renderMobileCardsHtml(items, startIdx = 0) {
         <div class="m-yield">收益 ${esc(it.yield_rate_raw || '-')}</div>
       </div>
       <div class="m-grid">
-        <div><span class="m-k">受托机构（${esc(it.institution_type || '机构')}）</span><span class="m-v" style="color:var(--primary);" onclick="quickFilterInst('${esc(it.institution_main)}')">${esc(it.institution_main || '-')}</span></div>
+        <div><span class="m-k">受托机构（${esc(it.institution_type || '机构')}）</span><span class="m-v" style="color:var(--primary);" data-filter-inst="${esc(it.institution_main)}">${esc(it.institution_main || '-')}</span></div>
         <div><span class="m-k">分支行 / 营业部</span><span class="m-v">${esc(brText)}</span></div>
         <div class="m-kv-full"><span class="m-k">产品名称（${esc(it.product_type || '理财')}）</span><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;"><span class="m-v" style="flex:1;min-width:0;">${esc(it.product_name || '-')}</span>${riskBadge(it.risk_level)}</div></div>
         <div class="m-kv-full"><span class="m-k">起息日 → 到期日</span><span class="m-v">${esc(dateSpan)}</span></div>
@@ -1976,17 +2028,30 @@ async function searchRecords(page = 1) {
   if (wrap) wrap.scrollTop = 0;
 
   let data;
-  if (IS_STATIC) {
-    const f = getFilterObject();
-    data = staticQueryRecords(f, state.sort_by, state.sort_dir, 1, pageSize);
-    await loadFilterOptions(false);
-  } else {
-    const p = getFilterParams();
-    p.set('page', 1);
-    p.set('page_size', pageSize);
-    document.getElementById('recordsTbody').innerHTML = '<tr><td colspan="16" class="empty">查询中...</td></tr>';
-    const reqs = [fetch('/api/records?' + p.toString()).then(r => r.json()), loadFilterOptions(false)];
-    [data] = await Promise.all(reqs);
+  try {
+    if (IS_STATIC) {
+      await initStaticData();
+      const f = getFilterObject();
+      data = staticQueryRecords(f, state.sort_by, state.sort_dir, 1, pageSize);
+      await loadFilterOptions(false);
+    } else {
+      const p = getFilterParams();
+      p.set('page', 1);
+      p.set('page_size', pageSize);
+      document.getElementById('recordsTbody').innerHTML = '<tr><td colspan="16" class="empty">查询中...</td></tr>';
+      [data] = await Promise.all([fetchJson('/api/records?' + p.toString()), loadFilterOptions(false)]);
+    }
+    if (!Array.isArray(data?.items)) throw new Error('invalid records response');
+  } catch (error) {
+    if (seq === state.querySeq) {
+      state.loadingMore = false;
+      state.total = 0;
+      document.getElementById('recordsTbody').innerHTML = '<tr><td colspan="16" class="empty">异常</td></tr>';
+      document.getElementById('mobileCardList').innerHTML = '<div class="empty">异常</div>';
+      updateLoadStatusUI();
+      showToast('异常');
+    }
+    return;
   }
   if (seq !== state.querySeq) return;
 
@@ -2026,6 +2091,7 @@ async function searchRecords(page = 1) {
 
 async function loadMoreRecords() {
   if (state.loadingMore || !state.hasMore || state.tab !== 'records') return;
+  if (IS_STATIC && state.staticMaturityDate !== getBjTodayStr()) return searchRecords(1);
   const seq = state.querySeq;
   const pageSize = Number(document.getElementById('pageSizeSel').value || 100);
   state.loadingMore = true;
@@ -2040,7 +2106,18 @@ async function loadMoreRecords() {
     const p = getFilterParams();
     p.set('page', nextPage);
     p.set('page_size', pageSize);
-    const data = await fetch('/api/records?' + p.toString()).then(r => r.json());
+    let data;
+    try {
+      data = await fetchJson('/api/records?' + p.toString());
+      if (!Array.isArray(data?.items)) throw new Error('invalid records response');
+    } catch (error) {
+      if (seq === state.querySeq) {
+        state.loadingMore = false;
+        updateLoadStatusUI();
+        showToast('异常');
+      }
+      return;
+    }
     if (seq !== state.querySeq) return;
     items = data.items || [];
     state.page = nextPage;
@@ -2285,7 +2362,7 @@ async function loadRankings() {
     <tr>
       <td class="ctr"><strong>${i+1}</strong></td>
       <td>
-        <span class="click-link" onclick="quickFilterInst('${esc(x.institution_main)}')">${esc(x.institution_main)}</span>
+        <span class="click-link" data-filter-inst="${esc(x.institution_main)}">${esc(x.institution_main)}</span>
         <div class="bar-bg"><div class="bar-fg" style="width:${Math.max(2, Math.round((x.total_amount_wan/maxAmt)*100))}%"></div></div>
       </td>
       <td class="ctr"><span class="badge b-gray">${esc(x.institution_type)}</span></td>
@@ -2311,7 +2388,7 @@ async function loadRankings() {
   document.getElementById('rankBranchTbody').innerHTML = brs.map(x => `
     <tr>
       <td>
-        <span class="click-link" onclick="quickFilterInst('${esc(x.institution_main)}','${esc(x.branch_name)}')">${esc(x.branch_name)}</span>
+        <span class="click-link" data-filter-inst="${esc(x.institution_main)}" data-filter-branch="${esc(x.branch_name)}">${esc(x.branch_name)}</span>
         <span class="sub-meta">${esc(x.institution_main)}</span>
       </td>
       <td class="num"><strong>${fmtNum(x.total_amount_wan, 0)}</strong></td>
@@ -2335,7 +2412,7 @@ async function loadCompanyRankings() {
       <td>
         <div class="comp-cell-row">
           <div class="comp-cell-main">
-            <span class="click-link comp-short" onclick="quickFilterCompany('${esc(x.sec_name)}')">${esc(x.sec_name || x.company_name)}</span>
+            <span class="click-link comp-short" data-filter-company="${esc(x.sec_name)}">${esc(x.sec_name || x.company_name)}</span>
             ${x.company_name && x.company_name !== x.sec_name ? `<span class="comp-full-sub">${esc(x.company_name)}</span>` : ''}
           </div>
           <button type="button" class="heart-btn ${isF ? 'active' : ''}" data-code="${esc(x.sec_code)}" data-name="${esc(x.sec_name || x.company_name)}" title="${isF ? '点击取消关注' : '点击关注该上市公司'}" onclick="toggleFollowCompany(event, this)">${HEART_SVG}</button>
@@ -2417,17 +2494,33 @@ async function startSync() {
     incremental: document.getElementById('sync_inc').checked,
   };
   closeSyncModal();
-  await fetch('/api/sync', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  pollSyncStatus();
+  try {
+    const response = await fetch('/api/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      showToast(data.message || data.detail?.[0]?.msg || '异常');
+      return;
+    }
+    await pollSyncStatus(true);
+  } catch (error) {
+    showToast('异常');
+  }
 }
 
-async function pollSyncStatus() {
+async function pollSyncStatus(showFinished = false) {
   if (IS_STATIC) return;
-  const s = await fetch('/api/sync/status').then(r => r.json());
+  let s;
+  try {
+    s = await fetchJson('/api/sync/status');
+  } catch (error) {
+    showToast('异常');
+    if (showFinished && !state.syncTimer) state.syncTimer = setInterval(pollSyncStatus, 2000);
+    return;
+  }
   const bar = document.getElementById('syncBar');
   const btn = document.getElementById('btnOpenSync');
   if (s.running) {
@@ -2441,7 +2534,7 @@ async function pollSyncStatus() {
     if (!state.syncTimer) state.syncTimer = setInterval(pollSyncStatus, 2000);
   } else {
     btn.disabled = false;
-    if (state.syncTimer) {
+    if (state.syncTimer || showFinished) {
       clearInterval(state.syncTimer);
       state.syncTimer = null;
       document.getElementById('syncPhase').textContent = s.phase === 'error' ? '异常' : '同步完成';
@@ -2449,18 +2542,40 @@ async function pollSyncStatus() {
       document.getElementById('syncFill').style.width = '100%';
       document.getElementById('syncPct').textContent = '100%';
       bar.classList.add('show');
-      await Promise.all([loadOverview(), loadFilterOptions(), searchRecords(1)]);
+      try {
+        await Promise.all([loadOverview(), loadFilterOptions(), searchRecords(1)]);
+      } catch (error) {
+        showToast('异常');
+      }
     }
   }
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
   updateFollowedCountBadge();
-  if (IS_STATIC) await initStaticData();
-  await Promise.all([loadOverview(), loadFilterOptions(true)]);
+  try {
+    if (IS_STATIC) await initStaticData();
+    await Promise.all([loadOverview(), loadFilterOptions(true)]);
+  } catch (error) {
+    document.getElementById('recordsTbody').innerHTML = '<tr><td colspan="16" class="empty">异常</td></tr>';
+    document.getElementById('mobileCardList').innerHTML = '<div class="empty">异常</div>';
+    showToast('异常');
+    initInfiniteScroll();
+    return;
+  }
   await searchRecords(1);
   initInfiniteScroll();
   if (!IS_STATIC) pollSyncStatus();
+  else {
+    let renderedDay = getBjTodayStr();
+    setInterval(async () => {
+      const today = getBjTodayStr();
+      if (renderedDay !== today) {
+        await Promise.all([loadOverview(), searchRecords(1)]);
+        renderedDay = today;
+      }
+    }, 60000);
+  }
 });
 </script>
 </body>

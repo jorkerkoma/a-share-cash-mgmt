@@ -56,7 +56,7 @@ BANK_ALIAS_MAP = {
 
 BROKER_KEYWORDS = (
     "证券", "中金公司", "中国国际金融", "东方财富", "申万宏源", "国泰君安", "国泰海通",
-    "海通", "广发证券", "华泰证券", "招商证券", "国信证券", "银河证券", "中信建投",
+    "海通证券", "广发证券", "华泰证券", "招商证券", "国信证券", "银河证券", "中信建投",
     "中泰证券", "光大证券", "兴业证券", "方正证券", "长江证券", "安信证券", "国投证券",
     "财通证券", "浙商证券", "东吴证券", "东兴证券", "东北证券", "西南证券", "西部证券",
     "华西证券", "国元证券", "国海证券", "国金证券", "国联证券", "国联民生", "南京证券",
@@ -81,11 +81,28 @@ FLEXIBLE_KEYWORDS = (
     "以认购方的赎回时间为准", "以委托人的赎回时间为准", "以具体赎回日期为准", "以实际赎回",
 )
 
+_NEGATED_FLEX_RE = re.compile(
+    r"(?:不[可得能允许支持接受]|不得|无法|禁止|无权|非|不)\s*(?:可|能|得|允许|支持|接受)?\s*(?:提前|随时|自由|任意|按日|每日|工作日)?\s*"
+    r"(?:随时(?:可?赎回|可?支取|可?转让)?|可?转让|可?赎回|开放式?|滚动)"
+    r"|(?:封闭期内?|锁定期内?|存续期内?)\s*(?:不[可得能允许支持接受]|不得|禁止|无法)[^，,。；;）)]{0,12}"
+)
+
+
+def _has_flexible_clause(text: str) -> bool:
+    if not text:
+        return False
+    stripped = _NEGATED_FLEX_RE.sub("", text)
+    return any(k in stripped for k in FLEXIBLE_KEYWORDS)
+
+
+_ILLEGAL_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
 
 def clean_text(s: Optional[str]) -> str:
     if not s:
         return ""
-    s = str(s).replace("\u3000", " ").replace("\xa0", " ").replace("\r", "")
+    s = _ILLEGAL_CTRL_RE.sub("", str(s))
+    s = s.replace("\u3000", " ").replace("\xa0", " ").replace("\r", "")
     s = re.sub(r"\s+", "", s)
     return s.strip()
 
@@ -97,7 +114,8 @@ def clean_keep_spaces(s: Optional[str]) -> str:
     """
     if not s:
         return ""
-    s = str(s).replace("\u3000", " ").replace("\xa0", " ").replace("\r", " ").replace("\n", " ")
+    s = _ILLEGAL_CTRL_RE.sub("", str(s))
+    s = s.replace("\u3000", " ").replace("\xa0", " ").replace("\r", " ").replace("\n", " ")
     s = re.sub(r"\s+", " ", s).strip()
     # 去掉与中文或中文标点相邻的多余空格
     s = re.sub(r"(?<=[\u4e00-\u9fff（）()、，。：；《》“”\-/])\s+", "", s)
@@ -166,16 +184,21 @@ def normalize_institution(raw: str, body_text: str = "") -> Tuple[str, str, str]
         "基金" in text_clean and "银行" not in text_clean
     ):
         inst_type = "基金/资管"
-    elif "证券" in text_clean or any(k in text_clean for k in BROKER_KEYWORDS) or "SECURITIES" in upper_raw:
+    elif "证券" in text_clean or "SECURITIES" in upper_raw:
         inst_type = "券商"
     elif "信托" in text_clean or "TRUST" in upper_raw:
         inst_type = "信托"
     elif (
         any(k in text_clean for k in ("银行", "农商行", "商行", "信用社", "信用联社", "农信"))
-        or any(text_clean.startswith(a) for a in BANK_ALIAS_MAP)
         or any(eb in upper_raw for eb in ("BANK", "BNP PARIBAS", "HSBC", "CITIBANK", "JPMORGAN", "STANDARD CHARTERED", "DBS", "OCBC", "UOB"))
     ):
         inst_type = "银行"
+    elif any(k in text_clean for k in BROKER_KEYWORDS):
+        inst_type = "券商"
+    elif any(text_clean.startswith(a) for a in BANK_ALIAS_MAP):
+        inst_type = "银行"
+    elif text_clean == "海通" or text_clean.startswith("海通"):
+        inst_type = "券商"
 
     # 若是英文外资银行名称，保留英文单词空格便于阅读并规整常见断词/分行
     if inst_type == "银行" and re.search(r"[A-Za-z]{4,}", upper_raw) and not re.search(r"[\u4e00-\u9fff]{2,}", text_clean):
@@ -280,6 +303,12 @@ def normalize_institution(raw: str, body_text: str = "") -> Tuple[str, str, str]
                 if bk in text_clean:
                     main = bk if bk.endswith(("证券", "公司", "金融")) else f"{bk}证券"
                     break
+            else:
+                if text_clean == "海通" or text_clean.startswith("海通"):
+                    main = "海通证券"
+                    rest = text_clean[2:].strip(" -—（）()")
+                    if rest and any(k in rest for k in ("营业部", "分公司", "分支机构", "中心")):
+                        branch = rest
         if main in ("中金公司", "中国国际金融"):
             main = "中金公司"
         main = re.sub(r"(?:股份有限公司|有限责任公司|有限公司)$", "", main)
@@ -421,25 +450,35 @@ def parse_explicit_risk_level(text: str, allow_bare_words: bool = False) -> str:
 
     # 2. 中文/罗马数字风险级别（必须处于专门风险字段，或含“风险/评级/等级”锚点）
     if allow_bare_words or any(k in s for k in ("风险", "评级", "等级")):
+        # ASCII 罗马数字先按边界最长匹配（III/II/IV/I/V），避免 III级 被子串 II级 误判为 R2
+        m_roman = re.search(r"(?<![A-Za-z])(III|II|IV|I|V)\s*级", u)
+        if m_roman:
+            return {
+                "I": "R1(低风险)",
+                "II": "R2(中低风险)",
+                "III": "R3(中风险)",
+                "IV": "R4(中高风险)",
+                "V": "R5(高风险)",
+            }[m_roman.group(1)]
         # 先匹配复合词（中低/较低/中高/较高），再匹配单字（低/中/高）
-        if any(k in s for k in ("中低风险", "较低风险", "中等偏低", "稳健型", "二级", "2级", "Ⅱ级", "II级")) or (
-            allow_bare_words and s in ("中低", "较低", "稳健", "2", "II", "Ⅱ")
+        if any(k in s for k in ("中低风险", "较低风险", "中等偏低", "稳健型", "二级", "2级", "Ⅱ级")) or (
+            allow_bare_words and u in ("中低", "较低", "稳健", "2", "II", "Ⅱ")
         ):
             return "R2(中低风险)"
-        if any(k in s for k in ("中高风险", "较高风险", "中等偏高", "进取型", "四级", "4级", "Ⅳ级", "IV级")) or (
-            allow_bare_words and s in ("中高", "较高", "进取", "4", "IV", "Ⅳ")
+        if any(k in s for k in ("中高风险", "较高风险", "中等偏高", "进取型", "四级", "4级", "Ⅳ级")) or (
+            allow_bare_words and u in ("中高", "较高", "进取", "4", "IV", "Ⅳ")
         ):
             return "R4(中高风险)"
-        if any(k in s for k in ("极低风险", "低风险", "基本无风险", "谨慎型", "保守型", "一级", "1级", "Ⅰ级", "I级")) or (
-            allow_bare_words and s in ("极低", "低", "谨慎", "保守", "1", "I", "Ⅰ")
+        if any(k in s for k in ("极低风险", "低风险", "基本无风险", "谨慎型", "保守型", "一级", "1级", "Ⅰ级")) or (
+            allow_bare_words and u in ("极低", "低", "谨慎", "保守", "1", "I", "Ⅰ")
         ):
             return "R1(低风险)"
-        if any(k in s for k in ("中风险", "中等风险", "平衡型", "三级", "3级", "Ⅲ级", "III级")) or (
-            allow_bare_words and s in ("中", "中等", "平衡", "3", "III", "Ⅲ")
+        if any(k in s for k in ("中风险", "中等风险", "平衡型", "三级", "3级", "Ⅲ级")) or (
+            allow_bare_words and u in ("中", "中等", "平衡", "3", "III", "Ⅲ")
         ):
             return "R3(中风险)"
-        if any(k in s for k in ("高风险", "激进型", "五级", "5级", "Ⅴ级", "V级")) or (
-            allow_bare_words and s in ("高", "激进", "5", "V", "Ⅴ")
+        if any(k in s for k in ("高风险", "激进型", "五级", "5级", "Ⅴ级")) or (
+            allow_bare_words and u in ("高", "激进", "5", "V", "Ⅴ")
         ):
             return "R5(高风险)"
 
@@ -601,16 +640,19 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
 
     # 优先检查括号内是否已折算为人民币（常见于海外子公司印尼盾/越南盾/美元存款公告，兼容跨行截断缺右括号）
     rmb_eq = re.search(
-        r"[（(][^）)]*?(?:约|折合|合)?(?:人民币)?([\d,]+(?:\.\d+)?)\s*(万|亿)?(?:人民币|元)(?:[^）)]*[）)]|$)",
+        r"[（(][^）)]*?(?:约|折合|合)?(?:人民币)?\s*([\d,]+(?:\.\d+)?)\s*(万|亿)?\s*(人民币元|元|人民币)(?:[^）)]*[）)]|$)",
         raw,
     )
     if rmb_eq and any(fc in raw for fc in ("印尼", "越南", "泰铢", "美元", "港元", "港币", "欧元", "日元", "英镑", "台币", "韩元", "林吉特")):
         num = float(rmb_eq.group(1).replace(",", ""))
         u = rmb_eq.group(2) or ""
+        tail_u = rmb_eq.group(3) or ""
         if u == "亿":
             return (round(num * 10000.0, 4), "人民币")
         if u == "万":
             return (round(num, 4), "人民币")
+        if "元" in tail_u:
+            return (round(num / 10000.0, 4), "人民币")
         return (round(num / 10000.0 if num >= 100000 else num, 4), "人民币")
 
     # 中文大写金额后附括号阿拉伯数字（如“壹亿伍仟万元整（￥150,000,000）”或“伍仟壹佰万元整（￥51,000,000）”）：
@@ -674,19 +716,29 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
         unit = "yuan"
     elif re.search(r"亿", header_raw or ""):
         unit = "yi"
+    elif re.search(r"百万", header_raw or ""):
+        unit = "baiwan"
     elif re.search(r"万", header_raw or ""):
         unit = "wan"
     elif re.search(r"千", header_raw or ""):
         unit = "qian"
-    elif re.search(r"[（(]\s*(?:人民币[：:]?\s*)?元\s*[）)]|单位[：:]\s*(?:人民币)?元|金额[（(]元[）)]", header_raw or ""):
+    elif re.search(
+        r"[（(]\s*(?:人民币[：:]?\s*)?(?:元|美元|港元|港币|欧元|日元|英镑|新加坡元|新币|澳元|韩元|泰铢|新台币|台币|印尼盾|越南盾|林吉特|USD|HKD|EUR|JPY|GBP|SGD|AUD|KRW|THB|TWD|IDR|VND|MYR)\s*[）)]"
+        r"|单位[：:]\s*(?:人民币)?(?:元|美元|港元|港币|欧元|日元|英镑|新加坡元|新币|澳元|韩元|泰铢|新台币|台币|印尼盾|越南盾|林吉特|USD|HKD|EUR|JPY|GBP|SGD|AUD|KRW|THB|TWD|IDR|VND|MYR)"
+        r"|金额[（(](?:元|美元|港元|港币|欧元|日元|英镑|USD|HKD|EUR|JPY|GBP)[）)]",
+        header_raw or "",
+        re.I,
+    ):
         unit = "yuan"
     elif re.search(r"亿", table_unit_hint or ""):
         unit = "yi"
+    elif re.search(r"百万", table_unit_hint or ""):
+        unit = "baiwan"
     elif re.search(r"万", table_unit_hint or ""):
         unit = "wan"
     elif re.search(r"千", table_unit_hint or ""):
         unit = "qian"
-    elif re.search(r"元", table_unit_hint or ""):
+    elif re.search(r"元|港币|英镑|新币|泰铢|台币|印尼盾|越南盾|林吉特|USD|HKD|EUR|JPY|GBP|SGD|AUD|KRW|THB|TWD|IDR|VND|MYR", table_unit_hint or "", re.I):
         unit = "yuan"
     elif re.match(r"^[￥¥]", raw) and abs(num) >= 100_000:
         unit = "yuan"
@@ -700,11 +752,7 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
     elif unit == "yuan":
         val_wan = num / 10000.0
     elif unit == "wan":
-        # 强保护：若单笔人民币金额无单元格“万/亿”后缀却 >= 1,000,000（按万元算>=100亿元），说明该表实际以“元”计价（表前/表头误标万元）
-        if currency == "人民币" and abs(num) >= 1_000_000 and not re.search(r"[万亿]", raw):
-            val_wan = num / 10000.0
-        else:
-            val_wan = num
+        val_wan = num
     else:
         # 未标注单位时：单笔理财如果数值 >= 1,000,000（即若按万元算>=100亿），极大概率原单位是“元”
         if abs(num) >= 1_000_000:
@@ -715,8 +763,10 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
     # 超大面额小币种（印尼盾/越南盾/韩元）若公告未附折合人民币，按参考汇率折算为万元人民币，避免将数千亿印尼盾直接计入人民币总额
     if currency == "印尼盾" and val_wan >= 100_000:
         val_wan = val_wan / 2250.0
+        currency = "人民币"
     elif currency == "越南盾" and val_wan >= 100_000:
         val_wan = val_wan / 3500.0
+        currency = "人民币"
 
     return (round(val_wan, 4), currency)
 
@@ -732,7 +782,16 @@ def parse_income_wan(
         return None
     # 针对很多公告表头漏写“实际收益(元)”导致把 133698.63 元误当万元的纠偏：
     # 现金管理产品年化一般 < 10%，单笔收益不可能超过本金的 30%（且值 > 100）
-    has_explicit_unit = bool(re.search(r"[万亿]", f"{val_raw or ''}{header_raw or ''}"))
+    # 若单元格、表头或表前已显式注明单位（万/亿/千/元或外币基本单位），则 parse_amount_wan 已按该单位换算，禁止二次缩放
+    has_explicit_unit = bool(
+        re.search(r"[万亿千]", f"{val_raw or ''}|{header_raw or ''}|{table_unit_hint or ''}")
+        or re.search(r"元|港币|英镑|新币|泰铢|台币|印尼盾|越南盾|林吉特|USD|HKD|EUR|JPY|GBP|SGD|AUD|KRW|THB|TWD|IDR|VND|MYR", f"{val_raw or ''}|{table_unit_hint or ''}", re.I)
+        or re.search(
+            r"[（(]\s*(?:人民币[：:]?\s*)?(?:元|美元|港元|港币|欧元|日元|英镑|新加坡元|新币|澳元|韩元|泰铢|新台币|台币|印尼盾|越南盾|林吉特|USD|HKD|EUR|JPY|GBP|SGD|AUD|KRW|THB|TWD|IDR|VND|MYR)\s*[）)]|单位[：:]\s*(?:人民币)?元",
+            header_raw or "",
+            re.I,
+        )
+    )
     if not has_explicit_unit:
         if principal_wan and principal_wan > 0 and val_wan > principal_wan * 0.25 and val_wan > 50:
             val_wan = round(val_wan / 10000.0, 4)
@@ -770,10 +829,10 @@ def parse_yield_rate(raw: str) -> Tuple[str, Optional[float], Optional[float]]:
             ymax = round(base_v + add_v, 4)
             return (_fmt_range(ymin, ymax), ymin, ymax)
 
-    # 2. 复杂基准指数权重 / 利率加减点公式（如“活期基准利率*80%+中债指数*20%”“定存利率+0.05%”“协定存款利率+25BP”）
+    # 2. 复杂基准指数权重 / 利率加减点公式（如“活期基准利率*80%+中债指数*20%”“定存利率+0.05%”“协定存款利率+25BP”“LPR减0.5个百分点”）
     if re.search(
         r"(?:[*×xX]\s*\d+(?:\.\d+)?%|\d+(?:\.\d+)?%\s*[*×xX]|指数(?:收益率|（|\(|代码)|基准利率\s*[*×xX]|"
-        r"(?:利率|指数)[^%]{0,18}(?:\+|加|减|上浮|下浮)\s*\d+(?:\.\d+)?(?:\s*(?:BP|bps|个基点)|%))",
+        r"(?:利率|指数|LPR|SHIBOR|DR007|SOFR|HIBOR|LIBOR)[^%\n]{0,18}(?:(?:\+|加|减|上浮|下浮)|(?<![\d.])[\-－])\s*\d+(?:\.\d+)?\s*(?:BP|bps|个?基点|个?百分点|%))",
         text,
         re.I,
     ):
@@ -787,34 +846,72 @@ def parse_yield_rate(raw: str) -> Tuple[str, Optional[float], Optional[float]]:
     if m_base_float:
         base_v = float(m_base_float.group(1))
         tail = m_base_float.group(2)
+        # 截断同句重申的总收益区间及费率子句，避免把总区间上限二次累加到保底收益率上
+        tail = re.split(
+            r"(?:[，,（(]\s*(?:即|合计|总|综合|综上|共|对应|预计|预期|实际|产品|到期|年化)|(?:管理|托管|销售|服务|手续|超额|业绩报酬)费)",
+            tail,
+        )[0]
         # 若浮动收益是复杂期权公式（含 Max / 期初价格），仅保留保底起点，避免误算
         if not any(k in tail for k in ("Max", "期初价格", "期末价格", "收盘价格")):
-            flts = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*%", tail) if 0.0 <= float(x) <= 10.0]
-            if 0.0 < base_v <= 12.0 and flts:
+            tail_norm = re.sub(
+                r"(?<![\d.%])(\d+(?:\.\d+)?)\s*([-~—–至到/或])\s*(?=\d+(?:\.\d+)?\s*[】\]]?\s*%)",
+                r"\1%\2",
+                tail,
+            )
+            flts = [float(x) for x in re.findall(r"(\d+(?:\.\d+)?)\s*%", tail_norm) if 0.0 <= float(x) <= 10.0]
+            if 0.0 <= base_v <= 12.0 and flts:
                 ymin = round(base_v + min(flts), 4)
                 ymax = round(base_v + max(flts), 4)
-                if 0.0 < ymax <= 12.0:
+                if 0.0 <= ymax <= 12.0:
                     return (_fmt_range(ymin, ymax), ymin, ymax)
 
-    # 4. 常规收益率解析：先剥离完整日期、汇率/价格阈值条件（如 '*【95%】' '>108%'）、期限数字
+    # 4. 常规收益率解析：先剥离完整日期、汇率/价格阈值条件（如 '*【95%】' '>108%'）、费率及期限数字
     sanitized = re.sub(r"20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?", "", text)
     # 剥离被正文粘连的后续条目（如 '1.67%7、产品期限：...'）
     sanitized = re.split(r"\d+[、.]\s*(?:产品期限|投资期限|起息日|到期日)", sanitized)[0]
+    # 剥离管理费/托管费/服务费等费率子句，防止把费率误提取为收益率下限
+    sanitized = re.sub(
+        r"(?:固定|浮动|年)?(?:管理|托管|销售服务|销售|服务|认购|申购|赎回|手续|运作|超额)?费(?:率)?(?:为|约|按|不超过|不高于|[：:])?\s*\d+(?:\.\d+)?\s*%(?:/年|每年)?",
+        "",
+        sanitized,
+    )
+    sanitized = re.sub(
+        r"(?:扣除|另收|收取)[^，,。；;）)]{0,16}?(?:费(?:率)?|报酬)[^，,。；;）)]{0,8}?\d+(?:\.\d+)?\s*%",
+        "",
+        sanitized,
+    )
     # 剥离条件价格比率（如 '*【95.0000】%'、'>108%'、'100%'、'Max[0%, 18%...'）
     sanitized = re.sub(r"[*×<>≥≤]\s*[【\[]?\s*\d+(?:\.\d+)?\s*[】\]]?\s*%", "", sanitized)
     sanitized = re.sub(r"Max\[[^\]]*\]", "", sanitized, flags=re.I)
     sanitized = re.sub(r"\d+(?:天|个月|年|期|号|点)", "", sanitized)
 
-    pct_nums = re.findall(r"(\d+(?:\.\d+)?)\s*[】\]]?\s*%", sanitized)
+    # 统一中文“负”和全角负号，并将紧跟在 % 或数字后的区间连字符转为 ~，以区分区间连字符与一元负号
+    sanitized = re.sub(r"负\s*(\d+(?:\.\d+)?)", r"-\1", sanitized)
+    sanitized = sanitized.replace("－", "-")
+    sanitized = re.sub(r"(?<=[%\d])\s*-\s*(?=-?\d)", "~", sanitized)
+
+    # 补全共用百分号区间的左端点（如 '1.05-2.35%' -> '1.05%~2.35%'，'-0.5-1.2%' -> '-0.5%~1.2%'）
+    sanitized = re.sub(
+        r"(?<![\d.%])(-?\d+(?:\.\d+)?)\s*([~—–至到/或])\s*(?=-?\d+(?:\.\d+)?\s*[】\]]?\s*%)",
+        r"\1%\2",
+        sanitized,
+    )
+
+    pct_nums = re.findall(r"(-?\d+(?:\.\d+)?)\s*[】\]]?\s*%", sanitized)
     if not pct_nums and len(sanitized) <= 20:
-        pct_nums = re.findall(r"(?<![\d.])(\d{1,2}(?:\.\d+)?)(?![\d.])", sanitized)
+        cand = sanitized.strip()
+        if re.fullmatch(
+            r"(?:约|年化|预期|预计|实际|最高|最低|固定|保底)?\s*-?(?:0|[1-9]\d?)(?:\.\d+)?(?:\s*[~—–至到/或]\s*-?(?:0|[1-9]\d?)(?:\.\d+)?)?",
+            cand,
+        ):
+            pct_nums = re.findall(r"(?<![\d.])(-?(?:0|[1-9]\d?)(?:\.\d+)?)(?![\d.])", cand)
 
     vals = []
     for x in pct_nums:
         try:
             v = float(x)
-            # 现金管理/理财年化收益率合理区间：0 < v <= 12%
-            if 0.0 < v <= 12.0:
+            # 现金管理/理财年化收益率合理区间：-12% <= v <= 12%（保留负收益符号及 0% 下限）
+            if -12.0 <= v <= 12.0:
                 vals.append(v)
         except ValueError:
             pass
@@ -826,7 +923,7 @@ def parse_yield_rate(raw: str) -> Tuple[str, Optional[float], Optional[float]]:
     ymax = round(max(vals), 4)
 
     # 若原文已是简洁区间，或原文过长（冗长分档说明/条款）但已精准提炼出明确 % 收益区间，则统一显示简洁区间
-    if re.fullmatch(r"[\d.\s%-~—至到/或]+", text) or len(text) > 16:
+    if re.fullmatch(r"[\d.\s%\-~—–至到/或负－]+", text) or len(text) > 16:
         # 特殊：仅固定部分已知而浮动是期权公式（如 惠城环保 “固定1.2% + Max[...]”）保留简洁提示
         if "浮动收益率" in text and any(k in text for k in ("Max", "期初价格", "收盘价格")):
             pretty = f"固定{ymin:g}%+浮动"
@@ -903,10 +1000,35 @@ def parse_date_range(raw: str) -> Tuple[str, str, str, str]:
         e_disp, e_iso = parse_single_date(dates[-1])
         return (s_disp, e_disp, e_iso, "")
     if len(dates) == 1:
-        # 可能是 "2026-11-20起随时转让" 或 "自2026年7月24日起计188天"
-        s_disp, _ = parse_single_date(dates[0])
-        rest = re.sub(r"^[自起计至到\-~]+", "", text.replace(dates[0], "").strip("-~至到起自 "))
+        # 可能是 "至2026年12月31日"（仅终止日）、"2026年8月20日至11月25日"（省略年份到期日）、"2026-11-20起随时转让" 或 "自2026年7月24日起计188天"
+        d_tok = dates[0]
+        d_pos = text.find(d_tok)
+        prefix = text[:d_pos].strip()
+        suffix = text[d_pos + len(d_tok):].strip()
+        d_disp, d_iso = parse_single_date(d_tok)
+        if d_iso and (
+            re.search(r"(?:截至|截止至?|到期日?|终止日?|[至到\-~—–])$", prefix)
+            or (
+                re.match(r"^(?:为止|止|到期|终止)", suffix)
+                and not re.search(r"[自起]$", prefix)
+                and not suffix.startswith("起")
+            )
+        ):
+            return ("", d_disp, d_iso, "")
+        s_disp, s_iso = d_disp, d_iso
+        rest = re.sub(r"^[自起计至到\-~—–]+", "", text.replace(d_tok, "").strip("-~—–至到起自 "))
         if rest:
+            m_md = re.fullmatch(r"(\d{1,2})[月./\-](\d{1,2})日?", rest)
+            if m_md and s_iso:
+                e_mo, e_d = int(m_md.group(1)), int(m_md.group(2))
+                if 1 <= e_mo <= 12 and 1 <= e_d <= 31:
+                    try:
+                        s_dt = datetime.strptime(s_iso, "%Y-%m-%d").date()
+                        e_yr = s_dt.year + (1 if (e_mo, e_d) < (s_dt.month, s_dt.day) else 0)
+                        e_iso = date(e_yr, e_mo, e_d).strftime("%Y-%m-%d")
+                        return (s_disp, e_iso, e_iso, "")
+                    except ValueError:
+                        pass
             if re.fullmatch(r"\d+(?:个?(?:自然|交易|工作)?)?[天日]|\d+个?[月年]", rest):
                 return (s_disp, "", "", rest)
             return (s_disp, rest, "", rest)
@@ -926,24 +1048,43 @@ def estimate_end_date(start_iso: str, term_raw: str) -> str:
         return ""
 
     t = clean_text(term_raw)
-    # 剔除日历日期（如 "2026年11月11日-2027年6月21日"），严防把 "11日" 误匹配成 "11天"！
+    # 剔除日历日期（如 "2026年11月11日-2027年6月21日" 或省略年份的 "11月25日"），严防把 "11日"/"25日" 误匹配成天数或月数！
     t = re.sub(r"20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?", "", t)
     t = re.sub(r"20\d{2}年\d{1,2}月?", "", t)
-    m_day = re.search(r"(?<!月)(\d+)\s*(?:个?(?:自然|交易|工作)?)?[天日]", t)
-    if m_day:
-        days = int(m_day.group(1))
-        if 1 <= days <= 3650:
-            return (dt + timedelta(days=days)).strftime("%Y-%m-%d")
-    m_mon = re.search(r"(?<!年)(\d+)\s*个?月", t)
-    if m_mon:
-        months = int(m_mon.group(1))
-        if 1 <= months <= 120:
-            return (dt + timedelta(days=months * 30)).strftime("%Y-%m-%d")
+    t = re.sub(r"(?<!\d)\d{1,2}月\d{1,2}日", "", t)
+    total_days = 0
+    work_days = 0
+    matched = False
     m_yr = re.search(r"(?<!\d)(\d{1,2})\s*年", t)
     if m_yr:
         yrs = int(m_yr.group(1))
         if 1 <= yrs <= 10:
-            return (dt + timedelta(days=yrs * 365)).strftime("%Y-%m-%d")
+            total_days += yrs * 365
+            matched = True
+    m_mon = re.search(r"(?<!\d)(\d{1,3})\s*个?月", t)
+    if m_mon:
+        months = int(m_mon.group(1))
+        if 1 <= months <= 120:
+            total_days += months * 30
+            matched = True
+    m_day = re.search(r"(?<!\d)(\d{1,4})\s*(个?(?:自然|交易|工作)?)?[天日]", t)
+    if m_day:
+        days = int(m_day.group(1))
+        day_kind = m_day.group(2) or ""
+        if 1 <= days <= 3650:
+            if "工作" in day_kind or "交易" in day_kind:
+                work_days += days
+            else:
+                total_days += days
+            matched = True
+    if matched and 1 <= (total_days + work_days) <= 3650:
+        res_dt = dt + timedelta(days=total_days)
+        rem = work_days
+        while rem > 0:
+            res_dt += timedelta(days=1)
+            if res_dt.weekday() < 5:
+                rem -= 1
+        return res_dt.strftime("%Y-%m-%d")
     return ""
 
 
@@ -958,16 +1099,28 @@ def compute_maturity_status(
         return "已到期赎回"
 
     today = today or date.today()
-    combined = f"{end_date_disp or ''} {term_raw or ''}"
-    if any(k in combined for k in FLEXIBLE_KEYWORDS):
-        return "随时可转让/赎回"
-
+    end_dt: Optional[date] = None
     if end_date_iso:
         try:
-            dt = datetime.strptime(end_date_iso, "%Y-%m-%d").date()
-            return "已到期" if dt <= today else "存续中"
+            end_dt = datetime.strptime(end_date_iso, "%Y-%m-%d").date()
         except ValueError:
-            pass
+            end_dt = None
+
+    combined = f"{end_date_disp or ''} {term_raw or ''}"
+    if _has_flexible_clause(combined):
+        end_disp = (end_date_disp or "").strip()
+        is_estimated_end = (
+            end_disp.startswith("约")
+            or ("推算" in end_disp)
+            or bool(re.search(r"[（(\s]约(?!定)", end_disp))
+        )
+        # 仅当合约有确切到期日（非系统「约/推算」估算）且已届满时转为“已到期”
+        if end_dt is not None and end_dt <= today and not is_estimated_end:
+            return "已到期"
+        return "随时可转让/赎回"
+
+    if end_dt is not None:
+        return "已到期" if end_dt <= today else "存续中"
 
     return "未知"
 
@@ -1001,6 +1154,7 @@ def make_fingerprint(rec: Dict) -> str:
         str(rec.get("institution_main") or rec.get("institution_raw") or "").strip(),
         clean_text(rec.get("product_name") or ""),
         amt,
+        str(rec.get("currency") or "").strip() or "人民币",
         str(rec.get("start_date") or "").strip(),
         str(rec.get("end_date") or "").strip(),
         str(rec.get("term_raw") or "").strip(),
@@ -1009,5 +1163,7 @@ def make_fingerprint(rec: Dict) -> str:
         clean_text(rec.get("entrusting_party") or ""),
         str(rec.get("_dup_seq") or 0),
     ]
+    if not (rec.get("start_date") or rec.get("end_date_iso")):
+        parts.append(str(rec.get("announcement_id") or "").strip())
     key = "|".join(parts)
     return hashlib.sha1(key.encode("utf-8")).hexdigest()

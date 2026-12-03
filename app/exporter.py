@@ -1,4 +1,5 @@
 import io
+import re
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -9,6 +10,8 @@ from openpyxl.utils import get_column_letter
 
 from app.config import DB_PATH, OUTPUT_DIR
 from app.db import get_rankings, get_review_queue, query_records
+
+_INVALID_XML_CHARACTERS = re.compile(r"[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]")
 
 
 HEADER_FILL = PatternFill(start_color="1E3A5F", end_color="1E3A5F", fill_type="solid")
@@ -112,6 +115,14 @@ def _style_header(ws, headers: List[tuple]) -> None:
     ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}1"
 
 
+def _write_cell_value(cell, value) -> None:
+    if isinstance(value, str):
+        cell.value = _INVALID_XML_CHARACTERS.sub("", value)
+        cell.data_type = "s"
+    else:
+        cell.value = value
+
+
 def _write_detail_sheet(ws, items: List[Dict[str, Any]]) -> None:
     _style_header(ws, DETAIL_COLUMNS)
     for r_idx, item in enumerate(items, start=2):
@@ -122,10 +133,10 @@ def _write_detail_sheet(ws, items: List[Dict[str, Any]]) -> None:
             cell = ws.cell(row=r_idx, column=c_idx)
             if key == "pdf_url" and val:
                 cell.value = "查看原文PDF"
-                cell.hyperlink = val
+                cell.hyperlink = _INVALID_XML_CHARACTERS.sub("", val)
                 cell.font = LINK_FONT
             else:
-                cell.value = val
+                _write_cell_value(cell, val)
                 cell.font = BODY_FONT
 
             if key in ("amount_wan", "actual_income_wan") and val is not None:
@@ -205,7 +216,8 @@ def build_excel_workbook(
             row_ext["_rank"] = idx - 1
             row_ext["_amount_yi"] = round((row["total_amount_wan"] or 0) / 10000.0, 2)
             for c_idx, (_, key, _, align) in enumerate(inst_cols, start=1):
-                c = ws_inst.cell(row=idx, column=c_idx, value=row_ext.get(key))
+                c = ws_inst.cell(row=idx, column=c_idx)
+                _write_cell_value(c, row_ext.get(key))
                 c.font = BODY_FONT
                 c.alignment = Alignment(horizontal=align, vertical="center")
                 c.border = THIN_BORDER
@@ -240,7 +252,8 @@ def build_excel_workbook(
             row_ext["_rank"] = idx - 1
             row_ext["_amount_yi"] = round((row["total_amount_wan"] or 0) / 10000.0, 2)
             for c_idx, (_, key, _, align) in enumerate(comp_cols, start=1):
-                c = ws_comp.cell(row=idx, column=c_idx, value=row_ext.get(key))
+                c = ws_comp.cell(row=idx, column=c_idx)
+                _write_cell_value(c, row_ext.get(key))
                 c.font = BODY_FONT
                 c.alignment = Alignment(horizontal=align, vertical="center")
                 c.border = THIN_BORDER
@@ -253,7 +266,7 @@ def build_excel_workbook(
         ws_comp.auto_filter.ref = f"A1:{get_column_letter(len(comp_cols))}{max(1, len(rankings['by_company']) + 1)}"
 
         # Sheet 5: 待人工复核公告清单
-        rev = get_review_queue(page=1, page_size=5000, db_path=db_path)
+        rev = get_review_queue(page=1, page_size=0, db_path=db_path)
         ws_rev = wb.create_sheet("待复核公告清单")
         rev_cols = [
             ("公告日期", "announce_date", 12, "center"),
@@ -274,10 +287,10 @@ def build_excel_workbook(
                 val = row.get(key)
                 if key == "pdf_url" and val:
                     c.value = "查看原文PDF"
-                    c.hyperlink = val
+                    c.hyperlink = _INVALID_XML_CHARACTERS.sub("", val)
                     c.font = LINK_FONT
                 else:
-                    c.value = val
+                    _write_cell_value(c, val)
                     c.font = BODY_FONT
                 c.alignment = Alignment(horizontal=align, vertical="center")
                 c.border = THIN_BORDER
