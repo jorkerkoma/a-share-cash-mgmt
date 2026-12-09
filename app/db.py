@@ -298,8 +298,24 @@ def replace_announcement_records(
     used_target_ids: set = set()
     used_buy_enrich_ids: set = set()
 
+    # 若新入库的北交所记录仍携带旧代码（83/87/43），而同主体已有 920 新代码，自动归并至 920 新代码
+    bse_code_cache: Dict[str, Tuple[str, str]] = {}
     for rec in records:
         rec = dict(rec)
+        if rec.get("market") == "北交所" and rec.get("sec_code") and not str(rec["sec_code"]).startswith("92"):
+            cname = (rec.get("company_name") or "").strip()
+            if cname:
+                if cname not in bse_code_cache:
+                    m92 = conn.execute(
+                        "SELECT sec_code, sec_name FROM announcements WHERE market='北交所' AND company_name=? AND sec_code LIKE '92%' ORDER BY announce_date DESC LIMIT 1",
+                        (cname,),
+                    ).fetchone()
+                    bse_code_cache[cname] = (m92["sec_code"], m92["sec_name"]) if m92 else ("", "")
+                nc, nn = bse_code_cache[cname]
+                if nc:
+                    rec["sec_code"] = nc
+                    if nn:
+                        rec["sec_name"] = nn
         replacement_id = None
         rec.setdefault("created_at", now)
         if not rec.get("risk_level"):
@@ -507,12 +523,191 @@ def _has_explicit_end_date(display: Optional[str], iso: Optional[str]) -> bool:
     return re.search(r"^[0-9]|推算|[（(\s]约(?!定)", text[len(iso):]) is None
 
 
+def consolidate_bse_code_migrations(db_path: Path = DB_PATH) -> Dict[str, int]:
+    """
+    北交所 83/87/43 -> 920 统一换码归并（幂等）：
+      1) 按公司全称（兜底按证券简称）识别同一北交所主体在换码前后的旧代码 -> 920 新代码映射；
+      2) 统一 records / announcements / companies 中的 sec_code 与 sec_name；
+      3) 清理换码前因代码不同而遗留的跨公告重复明细（保留主明细并回填字段），确保同一笔交易不再重复计入或遗留假“存续中”。
+    """
+    codes_merged = 0
+    rows_retagged = 0
+    dups_removed = 0
+
+    with get_conn(db_path) as conn:
+        old_to_new: Dict[str, Tuple[str, str]] = {}
+        # 1. 按公司全称建立 旧代码 -> (920新代码, 最新简称)
+        for r in conn.execute(
+            """
+            SELECT company_name,
+                   MAX(CASE WHEN sec_code LIKE '92%' THEN sec_code END) AS new_code,
+                   GROUP_CONCAT(DISTINCT CASE WHEN sec_code NOT LIKE '92%' THEN sec_code END) AS old_codes,
+                   MAX(CASE WHEN sec_code LIKE '92%' THEN sec_name END) AS new_name
+            FROM (
+                SELECT sec_code, sec_name, company_name FROM records WHERE market='北交所' AND company_name IS NOT NULL AND company_name != ''
+                UNION
+                SELECT sec_code, sec_name, company_name FROM announcements WHERE market='北交所' AND company_name IS NOT NULL AND company_name != ''
+            )
+            GROUP BY company_name
+            HAVING new_code IS NOT NULL AND old_codes IS NOT NULL
+            """
+        ).fetchall():
+            nc = r["new_code"]
+            nn = r["new_name"] or ""
+            for oc in (r["old_codes"] or "").split(","):
+                oc = oc.strip()
+                if oc and oc != nc:
+                    old_to_new[oc] = (nc, nn)
+
+        if not old_to_new:
+            return {"codes_merged": 0, "rows_retagged": 0, "dups_removed": 0}
+
+        codes_merged = len(old_to_new)
+        affected_new_codes = sorted({v[0] for v in old_to_new.values()})
+
+        # 2. 统一 records / announcements / companies
+        for old_code, (new_code, new_name) in old_to_new.items():
+            # 保护区域信息：若新代码尚未入 companies 表，先迁移旧代码区域
+            old_reg = conn.execute(
+                "SELECT province, city, reg_address, updated_at FROM companies WHERE sec_code = ?",
+                (old_code,),
+            ).fetchone()
+            if old_reg:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO companies (sec_code, province, city, reg_address, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (new_code, old_reg["province"], old_reg["city"], old_reg["reg_address"], old_reg["updated_at"]),
+                )
+                conn.execute("DELETE FROM companies WHERE sec_code = ?", (old_code,))
+
+            if new_name:
+                cur_r = conn.execute(
+                    "UPDATE records SET sec_code = ?, sec_name = ? WHERE sec_code = ?",
+                    (new_code, new_name, old_code),
+                )
+                conn.execute(
+                    "UPDATE announcements SET sec_code = ?, sec_name = ? WHERE sec_code = ?",
+                    (new_code, new_name, old_code),
+                )
+            else:
+                cur_r = conn.execute(
+                    "UPDATE records SET sec_code = ? WHERE sec_code = ?",
+                    (new_code, old_code),
+                )
+                conn.execute(
+                    "UPDATE announcements SET sec_code = ? WHERE sec_code = ?",
+                    (new_code, old_code),
+                )
+            rows_retagged += cur_r.rowcount
+
+        # 3. 归并换码公司因跨代码产生的重复明细（严格遵守：至少一条来自 summary12m/special/prose_regex，保留主明细并回填）
+        def _pm_rank(pm: str) -> int:
+            s = str(pm or "")
+            if s.endswith("_summary12m"):
+                return 2
+            if s.endswith("_special"):
+                return 3
+            if s == "prose_regex":
+                return 4
+            return 0
+
+        touched_anns: set = set()
+        for nc in affected_new_codes:
+            rows = conn.execute(
+                """
+                SELECT id, announcement_id, announce_date, record_type, institution_main, institution_type,
+                       branch_name, product_name, start_date, end_date, end_date_iso, term_raw,
+                       amount_wan, currency, yield_rate_raw, yield_min, yield_max, actual_income_wan,
+                       risk_level, parse_method
+                FROM records
+                WHERE sec_code = ?
+                ORDER BY announce_date ASC, id ASC
+                """,
+                (nc,),
+            ).fetchall()
+            if len(rows) < 2:
+                continue
+
+            # 按主明细优先、公告日较早优先排序，逐一接纳；后续若与已接纳记录构成跨公告同笔重复则回填并删除
+            ordered = sorted(rows, key=lambda r: (_pm_rank(r["parse_method"]), r["announce_date"] or "", r["id"]))
+            kept: List[sqlite3.Row] = []
+            delete_ids: List[int] = []
+            for r in ordered:
+                r_pm = str(r["parse_method"] or "")
+                r_is_sec = r_pm.endswith(("_summary12m", "_special")) or r_pm == "prose_regex"
+                r_curr = (r["currency"] or "").strip() or "人民币"
+                r_inst = (r["institution_main"] or "").strip()
+                r_prod = (r["product_name"] or "").strip()
+                r_amt = r["amount_wan"]
+                r_s = (r["start_date"] or "").strip()
+                r_ei = (r["end_date_iso"] or "").strip()
+                r_ed = (r["end_date"] or "").strip()
+
+                matched_k = None
+                if r_amt is not None and (r_s or r_ei):
+                    for k in kept:
+                        if k["announcement_id"] == r["announcement_id"]:
+                            continue
+                        if k["record_type"] != r["record_type"]:
+                            continue
+                        k_pm = str(k["parse_method"] or "")
+                        k_is_sec = k_pm.endswith(("_summary12m", "_special")) or k_pm == "prose_regex"
+                        # 仅当至少一方属于汇总/专项/正文表，防止误删同日两笔独立主明细
+                        if not (r_is_sec or k_is_sec):
+                            continue
+                        k_curr = (k["currency"] or "").strip() or "人民币"
+                        if k_curr != r_curr:
+                            continue
+                        if k["amount_wan"] is None or abs(float(k["amount_wan"]) - float(r_amt)) > 0.05:
+                            continue
+                        k_inst = (k["institution_main"] or "").strip()
+                        if k_inst and r_inst and k_inst != "未披露" and r_inst != "未披露" and k_inst != r_inst:
+                            continue
+                        k_prod = (k["product_name"] or "").strip()
+                        if k_prod and r_prod and k_prod != "未披露" and r_prod != "未披露" and k_prod != r_prod:
+                            continue
+                        if _dates_match_cross_ann(
+                            r_s, r_ei, r_ed,
+                            k["start_date"], k["end_date_iso"], k["end_date"],
+                        ):
+                            matched_k = k
+                            break
+
+                if matched_k is not None:
+                    _enrich_existing_row(conn, matched_k, dict(r))
+                    delete_ids.append(r["id"])
+                    touched_anns.add(r["announcement_id"])
+                else:
+                    kept.append(r)
+
+            if delete_ids:
+                for i in range(0, len(delete_ids), 400):
+                    batch = delete_ids[i : i + 400]
+                    conn.execute(f"DELETE FROM records WHERE id IN ({','.join('?' * len(batch))})", batch)
+                dups_removed += len(delete_ids)
+
+        if touched_anns:
+            for aid in touched_anns:
+                conn.execute(
+                    "UPDATE announcements SET record_count = (SELECT COUNT(*) FROM records WHERE announcement_id = ?) WHERE announcement_id = ?",
+                    (aid, aid),
+                )
+
+    return {"codes_merged": codes_merged, "rows_retagged": rows_retagged, "dups_removed": dups_removed}
+
+
 def refresh_maturity_statuses(db_path: Path = DB_PATH, today_str: Optional[str] = None) -> None:
     """
+    0. 自动归并北交所 83/87/43 -> 920 换码公司代码并清理跨码重复明细
     1. 根据当前日期自动刷新存续中 -> 已到期
     2. 如果某笔“本次新购”在同一上市公司、主机构、金额接近且起息日/产品匹配的前提下
-       已出现对应的“到期赎回”记录，则标记为“已到期”
+       已出现对应的“到期赎回”记录：
+       - 若原定到期日仍在未来（> today）或实际收回日早于原到期日 >= 7 天，标记为“已提前收回”；
+       - 否则标记为“已到期”。
     """
+    consolidate_bse_code_migrations(db_path)
     today_str = today_str or date.today().strftime("%Y-%m-%d")
     with get_conn(db_path) as conn:
         conn.create_function("has_explicit_end_date", 2, _has_explicit_end_date, deterministic=True)
@@ -555,21 +750,23 @@ def refresh_maturity_statuses(db_path: Path = DB_PATH, today_str: Optional[str] 
             UPDATE records
             SET maturity_status = '存续中'
             WHERE record_type = '本次新购'
-              AND maturity_status = '已到期'
+              AND maturity_status IN ('已到期', '已提前收回')
               AND end_date_iso IS NOT NULL
               AND end_date_iso != ''
               AND end_date_iso > ?
             """,
             (today_str,),
         )
-        # Step 2: Cross-match redeemed records to mark matching purchase records as 已到期
+        # Step 2: Cross-match redeemed records to mark matching purchase records as 已提前收回 / 已到期
         # 严格校验：
         # 1) 赎回公告必须严格晚于购买公告（r2.announce_date > records.announce_date），杜绝“同一份到期赎回并继续购买公告”把刚新买的2027年产品误判为已到期
         # 2) 若双方均有起息日，必须起息日完全一致且到期日不冲突
         # 3) 若缺起息日，仅当产品名称含具体期号/编码数字（排除“人民币结构性存款产品”这类通用名）且到期日在赎回公告之前/附近才匹配
         pairs = conn.execute(
             """
-            SELECT records.id AS buy_id, r2.id AS redeem_id
+            SELECT records.id AS buy_id, r2.id AS redeem_id,
+                   records.end_date_iso AS buy_end_iso,
+                   r2.end_date_iso AS redeem_end_iso
             FROM records JOIN records r2
                   WHERE r2.record_type = '到期赎回'
                     AND records.record_type = '本次新购'
@@ -625,12 +822,32 @@ def refresh_maturity_statuses(db_path: Path = DB_PATH, today_str: Optional[str] 
             (today_str, today_str),
         ).fetchall()
         buys, redeems = set(), set()
+        early_ids: List[int] = []
+        matured_ids: List[int] = []
         for pair in pairs:
             buy_id, redeem_id = pair["buy_id"], pair["redeem_id"]
             if buy_id not in buys and redeem_id not in redeems:
                 buys.add(buy_id)
                 redeems.add(redeem_id)
-        conn.executemany("UPDATE records SET maturity_status = '已到期' WHERE id = ?", ((i,) for i in buys))
+                b_end = (pair["buy_end_iso"] or "").strip()
+                r_end = (pair["redeem_end_iso"] or "").strip()
+                is_early = False
+                if b_end and b_end > today_str:
+                    is_early = True
+                elif b_end and r_end and len(b_end) == 10 and len(r_end) == 10 and r_end < b_end:
+                    try:
+                        if (date.fromisoformat(b_end) - date.fromisoformat(r_end)).days >= 7:
+                            is_early = True
+                    except ValueError:
+                        pass
+                if is_early:
+                    early_ids.append(buy_id)
+                else:
+                    matured_ids.append(buy_id)
+        if matured_ids:
+            conn.executemany("UPDATE records SET maturity_status = '已到期' WHERE id = ?", ((i,) for i in matured_ids))
+        if early_ids:
+            conn.executemany("UPDATE records SET maturity_status = '已提前收回' WHERE id = ?", ((i,) for i in early_ids))
 
 
 def _contains_pattern(value: str) -> str:
@@ -696,7 +913,7 @@ def build_where_clause(filters: Dict[str, Any]) -> Tuple[str, List[Any]]:
     status = (filters.get("maturity_status") or "").strip()
     if status:
         if status == "已到期合集":
-            clauses.append("maturity_status IN ('已到期', '已到期赎回')")
+            clauses.append("maturity_status IN ('已到期', '已提前收回', '已到期赎回')")
         elif status == "即将30天到期":
             today_str = date.today().strftime("%Y-%m-%d")
             from datetime import timedelta
@@ -873,7 +1090,7 @@ def get_overview_stats(db_path: Path = DB_PATH) -> Dict[str, Any]:
                     COUNT(CASE WHEN record_type = '本次新购' THEN 1 END) AS buy_records,
                     COUNT(CASE WHEN record_type = '到期赎回' THEN 1 END) AS redeem_records,
                     COUNT(CASE WHEN maturity_status = '存续中' THEN 1 END) AS active_records,
-                    COUNT(CASE WHEN maturity_status IN ('已到期', '已到期赎回') THEN 1 END) AS matured_records,
+                    COUNT(CASE WHEN maturity_status IN ('已到期', '已提前收回', '已到期赎回') THEN 1 END) AS matured_records,
                     COUNT(CASE WHEN maturity_status = '随时可转让/赎回' THEN 1 END) AS flexible_records,
                     COUNT(CASE WHEN record_type = '本次新购' AND maturity_status = '存续中' AND end_date_iso >= ? AND end_date_iso <= ? THEN 1 END) AS expiring_30d_count,
                     COALESCE(SUM(CASE WHEN record_type = '本次新购' AND maturity_status = '存续中' AND end_date_iso >= ? AND end_date_iso <= ? AND (currency IN ('人民币', '') OR currency IS NULL) THEN amount_wan ELSE 0 END), 0) AS expiring_30d_amount_wan,

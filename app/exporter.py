@@ -29,6 +29,10 @@ STATUS_STYLES = {
         PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid"),
         Font(name="Microsoft YaHei", size=9.5, bold=True, color="991B1B"),
     ),
+    "已提前收回": (
+        PatternFill(start_color="EDE9FE", end_color="EDE9FE", fill_type="solid"),
+        Font(name="Microsoft YaHei", size=9.5, bold=True, color="6D28D9"),
+    ),
     "已到期赎回": (
         PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid"),
         Font(name="Microsoft YaHei", size=9.5, bold=True, color="92400E"),

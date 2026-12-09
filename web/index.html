@@ -372,6 +372,7 @@
   }
   .b-active { background: var(--green-bg); color: var(--green-fg); }
   .b-matured { background: var(--red-bg); color: var(--red-fg); }
+  .b-early { background: #ede9fe; color: #6d28d9; border: 1px solid #ddd6fe; }
   .b-redeemed { background: var(--amber-bg); color: var(--amber-fg); }
   .b-flex { background: var(--blue-bg); color: var(--blue-fg); }
   .b-gray { background: var(--gray-bg); color: var(--gray-fg); }
@@ -684,8 +685,9 @@
             <select id="f_status" onchange="searchRecords(1)">
               <option value="">全部状态</option>
               <option value="存续中">存续中（未到期）</option>
-              <option value="已到期合集">已到期（含到期赎回）</option>
+              <option value="已到期合集">已到期（含提前收回/赎回）</option>
               <option value="已到期">已到期（新购已过到期日）</option>
+              <option value="已提前收回">已提前收回（后续公告提前赎回/转让）</option>
               <option value="已到期赎回">已到期赎回</option>
               <option value="随时可转让/赎回">随时可转让/赎回</option>
               <option value="即将30天到期">未来30天即将到期</option>
@@ -1222,7 +1224,7 @@ function staticMatchList(records, f) {
     if (f.maturity_status) {
       const st = f.maturity_status;
       if (st === '已到期合集') {
-        if (r.maturity_status !== '已到期' && r.maturity_status !== '已到期赎回') return false;
+        if (r.maturity_status !== '已到期' && r.maturity_status !== '已提前收回' && r.maturity_status !== '已到期赎回') return false;
       } else if (st === '即将30天到期') {
         if (!(r.record_type === '本次新购' && r.maturity_status === '存续中' && r.end_date_iso >= todayStr && r.end_date_iso <= plus30)) return false;
       } else if (st === '即将7天到期') {
@@ -1308,7 +1310,7 @@ function staticOverview() {
     if (r.record_type === '本次新购') { buy++; if (isRmb && r.amount_wan) buyAmt += r.amount_wan; }
     if (r.record_type === '到期赎回') redeem++;
     if (r.maturity_status === '存续中') active++;
-    if (r.maturity_status === '已到期' || r.maturity_status === '已到期赎回') matured++;
+    if (r.maturity_status === '已到期' || r.maturity_status === '已提前收回' || r.maturity_status === '已到期赎回') matured++;
     if (r.maturity_status === '随时可转让/赎回') flex++;
     if (r.record_type === '本次新购' && r.maturity_status === '存续中' && r.end_date_iso >= todayStr && r.end_date_iso <= plus30) {
       exp30++;
@@ -1595,6 +1597,7 @@ function getFilterParams() {
 function statusBadge(st) {
   if (st === '存续中') return '<span class="badge b-active">存续中</span>';
   if (st === '已到期') return '<span class="badge b-matured">已到期</span>';
+  if (st === '已提前收回') return '<span class="badge b-early" title="原定到期日尚未届满或早于原到期日，已由后续公告披露提前赎回/转让收回">已提前收回</span>';
   if (st === '已到期赎回') return '<span class="badge b-redeemed">已到期赎回</span>';
   if (st === '随时可转让/赎回') return '<span class="badge b-flex">随时可转/赎</span>';
   return `<span class="badge b-gray">${esc(st || '未知')}</span>`;
