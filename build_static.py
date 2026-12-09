@@ -1,6 +1,7 @@
+import hashlib
 import json
-import shutil
 import sys
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from app.exporter import export_excel_to_file
 BJ_TZ = timezone(timedelta(hours=8))
 DIST_DIR = BASE_DIR / "dist"
 DIST_DATA_DIR = DIST_DIR / "data"
+DIST_SHARDS_DIR = DIST_DATA_DIR / "shards"
+SHARD_MAX_ROWS = 5000
 
 COMPACT_FIELDS = [
     "sec_code",
@@ -48,24 +51,7 @@ COMPACT_FIELDS = [
 ]
 
 
-def build_static_site(db_path: Path = DB_PATH) -> dict:
-    init_db(db_path)
-    bj_now = datetime.now(BJ_TZ)
-    bj_today = bj_now.strftime("%Y-%m-%d")
-    refresh_maturity_statuses(db_path=db_path, today_str=bj_today)
-
-    DIST_DATA_DIR.mkdir(parents=True, exist_ok=True)
-
-    # 1. 导出 V2 字典压缩格式的 records.json（公司表去重 + 枚举字典 + PDF前缀剥离，体积直降约 58%，国内 4G/5G 秒开）
-    cols_sql = ", ".join(COMPACT_FIELDS)
-    with get_conn(db_path) as conn:
-        rows = conn.execute(
-            f"""SELECT {cols_sql},
-                (SELECT parse_status FROM announcements WHERE announcement_id = records.announcement_id) AS source_parse_status
-                FROM records ORDER BY announce_date DESC, id DESC"""
-        ).fetchall()
-
-    pdf_prefix = "https://static.cninfo.com.cn/finalpage/"
+def _encode_shard(shard_id: str, shard_rows: list, pdf_prefix: str) -> bytes:
     comp_map = {}
     comp_list = []
     str_map = {}
@@ -82,7 +68,7 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
         return idx_s
 
     compact_rows = []
-    for r in rows:
+    for r in shard_rows:
         sc = r["sec_code"] or ""
         ci = comp_map.get(sc)
         if ci is None:
@@ -135,27 +121,100 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
             intern_str(r["source_parse_status"] if r["source_parse_status"] in ("error", "needs_review") else ""),
         ])
 
-    records_payload = {
-        "v": 2,
-        "generated_at": bj_now.strftime("%Y-%m-%d %H:%M"),
-        "today": bj_today,
-        "pdf_prefix": pdf_prefix,
+    payload = {
+        "v": 3,
+        "id": shard_id,
         "companies": comp_list,
         "dict": str_list,
         "rows": compact_rows,
     }
-    records_path = DIST_DATA_DIR / "records.json"
-    records_path.write_text(
-        json.dumps(records_payload, ensure_ascii=False, separators=(",", ":")),
-        encoding="utf-8",
-    )
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
-    # 2. 导出 meta.json（公告解析统计、上次同步时间、待复核清单）
-    ov = get_overview_stats(db_path=db_path)
+
+def build_static_site(db_path: Path = DB_PATH) -> dict:
+    init_db(db_path)
+    bj_now = datetime.now(BJ_TZ)
+    bj_today = bj_now.strftime("%Y-%m-%d")
+    refresh_maturity_statuses(db_path=db_path, today_str=bj_today)
+
+    DIST_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    DIST_SHARDS_DIR.mkdir(parents=True, exist_ok=True)
+
+    # 1. 按公告月份导出 V3 自包含分片（单片上限 5000 条、压缩后约 30~180KB，适配国内直连并发拉取 + 哈希强缓存）
+    cols_sql = ", ".join(COMPACT_FIELDS)
+    with get_conn(db_path) as conn:
+        rows = conn.execute(
+            f"""SELECT {cols_sql},
+                (SELECT parse_status FROM announcements WHERE announcement_id = records.announcement_id) AS source_parse_status
+                FROM records ORDER BY announce_date DESC, id DESC"""
+        ).fetchall()
+
+    pdf_prefix = "https://static.cninfo.com.cn/finalpage/"
+    buckets = defaultdict(list)
+    for r in rows:
+        ad = r["announce_date"] or ""
+        if len(ad) >= 7 and ad[:4].isdigit() and ad[4] == "-" and ad[5:7].isdigit():
+            key = ad[:7]
+        else:
+            key = "other"
+        buckets[key].append(r)
+
+    ordered_keys = sorted((k for k in buckets if k != "other"), reverse=True)
+    if "other" in buckets:
+        ordered_keys.append("other")
+
+    shard_manifest = []
+    expected_files = set()
+    total_shard_bytes = 0
+    max_shard_bytes = 0
+
+    for key in ordered_keys:
+        b_rows = buckets[key]
+        if len(b_rows) <= SHARD_MAX_ROWS:
+            slices = [(key, b_rows)]
+        else:
+            slices = [
+                (f"{key}-p{idx + 1}", b_rows[pos : pos + SHARD_MAX_ROWS])
+                for idx, pos in enumerate(range(0, len(b_rows), SHARD_MAX_ROWS))
+            ]
+        for shard_id, s_rows in slices:
+            raw_bytes = _encode_shard(shard_id, s_rows, pdf_prefix)
+            short_hash = hashlib.sha256(raw_bytes).hexdigest()[:10]
+            fname = f"{shard_id}.json"
+            fpath = DIST_SHARDS_DIR / fname
+            fpath.write_bytes(raw_bytes)
+            expected_files.add(fname)
+            sz = len(raw_bytes)
+            total_shard_bytes += sz
+            if sz > max_shard_bytes:
+                max_shard_bytes = sz
+            shard_manifest.append({
+                "id": shard_id,
+                "file": f"shards/{fname}",
+                "h": short_hash,
+                "rows": len(s_rows),
+                "bytes": sz,
+            })
+
+    # 清理不再需要的旧分片文件与历史单大包 records.json
+    for old_file in DIST_SHARDS_DIR.glob("*.json"):
+        if old_file.name not in expected_files:
+            old_file.unlink()
+    legacy_records = DIST_DATA_DIR / "records.json"
+    if legacy_records.exists():
+        legacy_records.unlink()
+
+    # 2. 导出 meta.json（首屏全量 KPI 概览 + 分片清单 + 公告统计 + 待复核清单，压缩后约 10KB 秒开）
+    ov = get_overview_stats(db_path=db_path, today_str=bj_today)
     rev = get_review_queue(page=1, page_size=0, db_path=db_path)
     meta_payload = {
+        "v": 3,
         "generated_at": bj_now.strftime("%Y-%m-%d %H:%M"),
         "today": bj_today,
+        "pdf_prefix": pdf_prefix,
+        "total_rows": len(rows),
+        "shards": shard_manifest,
+        "overview": ov["records"],
         "announcements": ov["announcements"],
         "last_sync": ov["last_sync"],
         "review_items": [
@@ -199,11 +258,13 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
 
     return {
         "dist_dir": str(DIST_DIR),
-        "records_count": len(compact_rows),
-        "records_json_kb": round(records_path.stat().st_size / 1024, 1),
+        "records_count": len(rows),
+        "shards_count": len(shard_manifest),
+        "shards_total_kb": round(total_shard_bytes / 1024, 1),
+        "max_shard_kb": round(max_shard_bytes / 1024, 1),
         "meta_json_kb": round(meta_path.stat().st_size / 1024, 1),
         "excel_kb": round(xlsx_path.stat().st_size / 1024, 1),
-        "generated_at": records_payload["generated_at"],
+        "generated_at": meta_payload["generated_at"],
     }
 
 

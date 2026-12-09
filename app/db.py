@@ -1076,10 +1076,11 @@ def query_records(
         }
 
 
-def get_overview_stats(db_path: Path = DB_PATH) -> Dict[str, Any]:
-    today_str = date.today().strftime("%Y-%m-%d")
+def get_overview_stats(db_path: Path = DB_PATH, today_str: Optional[str] = None) -> Dict[str, Any]:
     from datetime import timedelta
-    plus30 = (date.today() + timedelta(days=30)).strftime("%Y-%m-%d")
+    base_day = date.fromisoformat(today_str) if today_str else date.today()
+    today_str = base_day.strftime("%Y-%m-%d")
+    plus30 = (base_day + timedelta(days=30)).strftime("%Y-%m-%d")
 
     with get_conn(db_path) as conn:
         rec_stats = dict(

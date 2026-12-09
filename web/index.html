@@ -94,6 +94,29 @@
   .progress-wrap { flex: 1; max-width: 320px; height: 8px; background: #dbeafe; border-radius: 99px; overflow: hidden; }
   .progress-fill { height: 100%; background: #2563eb; width: 0%; transition: width .3s; }
 
+  /* Progressive shard loader bar (static cloud mode) */
+  .shard-bar {
+    display: none;
+    background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a;
+    border-radius: 9px; padding: 9px 14px; margin-bottom: 12px;
+    align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    font-size: 12.5px;
+  }
+  .shard-bar.show { display: flex; }
+  .shard-bar.warn { background: #fffbeb; border-color: #fcd34d; color: #92400e; }
+  .shard-bar.done { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+  .shard-meta { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 220px; flex-wrap: wrap; }
+  .shard-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .shard-progress { width: 160px; height: 7px; background: rgba(37,99,235,.16); border-radius: 99px; overflow: hidden; }
+  .shard-bar.warn .shard-progress { background: rgba(180,83,9,.16); }
+  .shard-bar.done .shard-progress { background: rgba(5,150,105,.18); }
+  .shard-fill { height: 100%; background: #2563eb; width: 0%; transition: width .25s ease; }
+  .shard-bar.warn .shard-fill { background: #d97706; }
+  .shard-bar.done .shard-fill { background: #059669; }
+  .err-box { padding: 18px 10px; line-height: 1.6; }
+  .err-box-title { font-weight: 700; color: #b91c1c; font-size: 14px; margin-bottom: 6px; }
+  .err-box-detail { font-size: 12px; color: var(--muted); margin-bottom: 12px; word-break: break-word; }
+
   /* KPI Cards */
   .kpi-grid {
     display: grid;
@@ -435,6 +458,10 @@
 
     .container { padding: 10px 10px 76px; }
     .panel { padding: 11px 12px; border-radius: 9px; margin-bottom: 10px; }
+    .shard-bar { padding: 8px 11px; gap: 8px; font-size: 12px; }
+    .shard-meta { min-width: 0; width: 100%; }
+    .shard-right { width: 100%; justify-content: space-between; }
+    .shard-progress { flex: 1; width: auto; }
 
     .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
     .kpi { padding: 10px 11px; }
@@ -507,6 +534,19 @@
     </div>
     <div class="progress-wrap"><div class="progress-fill" id="syncFill"></div></div>
     <span id="syncPct" style="font-weight:700;min-width:44px;text-align:right;">0%</span>
+  </div>
+
+  <!-- Progressive Shard Loading Bar (static cloud mode) -->
+  <div class="shard-bar" id="shardBar" role="status" aria-live="polite">
+    <div class="shard-meta">
+      <strong id="shardTitle">数据分片加载中</strong>
+      <span id="shardMsg">正在拉取最新明细，首屏将优先展示...</span>
+    </div>
+    <div class="shard-right">
+      <div class="shard-progress"><div class="shard-fill" id="shardFill"></div></div>
+      <span id="shardPct" style="font-weight:700;min-width:38px;text-align:right;">0%</span>
+      <button type="button" class="btn btn-outline btn-sm hidden" id="btnRetryShards" onclick="retryFailedShards()">重试失败分片</button>
+    </div>
   </div>
 
   <!-- KPI Cards -->
@@ -1016,12 +1056,23 @@ const state = {
   revTotal: 0,
   syncTimer: null,
   allInstitutions: [],
+  scrollInited: false,
+  midnightTimerStarted: false,
   // Static mode in-memory store
   staticReady: false,
+  staticAllLoaded: false,
+  staticInitPromise: null,
   staticRecords: [],
   staticMaturityDate: '',
   staticMeta: null,
   lastFilteredStatic: [],
+  shardList: [],
+  shardRows: [],
+  shardStatus: [],
+  shardFromCacheCount: 0,
+  shardPoolActive: false,
+  shardUiSyncTimer: null,
+  shardHideTimer: null,
 };
 
 function esc(s) {
@@ -1065,31 +1116,83 @@ function refreshStaticMaturity(today) {
   state.lastFilteredStatic = null;
 }
 
-/* ==================== STATIC ENGINE (Cloud Zero-Backend Mode) ==================== */
+/* ==================== STATIC ENGINE (Cloud Zero-Backend Sharded Mode) ==================== */
+const SHARD_CACHE_NAME = 'ashare-cash-shards-v1';
+const SHARD_CONCURRENCY = 4;
+
 async function fetchJson(url) {
   const response = await fetch(url);
-  if (!response.ok) throw new Error(String(response.status));
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json();
 }
 
-async function initStaticData() {
-  if (state.staticReady) return;
-  const [recJson, metaJson] = await Promise.all([
-    fetchJson(`./data/records.json?v=${DATA_VER}`),
-    fetchJson(`./data/meta.json?v=${DATA_VER}`),
-  ]);
-  const todayStr = getBjTodayStr(0);
-  let recs;
-  if (recJson.v === 2) {
-    const comps = recJson.companies || [];
-    const dict = recJson.dict || [];
-    const pdfPre = recJson.pdf_prefix || '';
+async function openShardCache() {
+  try {
+    if (typeof caches !== 'undefined' && caches && typeof caches.open === 'function') {
+      return await caches.open(SHARD_CACHE_NAME);
+    }
+  } catch (e) {}
+  return null;
+}
+
+function shardUrl(shard) {
+  const rel = `./data/${shard.file}${shard.h ? `?h=${encodeURIComponent(shard.h)}` : ''}`;
+  return new URL(rel, window.location.href).href;
+}
+
+async function pruneShardCache(cache, validUrlSet) {
+  if (!cache || typeof cache.keys !== 'function') return;
+  try {
+    const keys = await cache.keys();
+    for (const req of keys) {
+      if (!validUrlSet.has(req.url)) {
+        await cache.delete(req);
+      }
+    }
+  } catch (e) {}
+}
+
+async function fetchJsonWithRetry(url, { retries = 4, timeoutMs = 25000, validate = null, fetchInit = {} } = {}) {
+  const delays = [600, 1500, 3000, 5000];
+  let lastErr = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      const resp = await fetch(url, { ...fetchInit, signal: ctrl ? ctrl.signal : undefined });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const rawText = await resp.text();
+      if (timer) clearTimeout(timer);
+      const data = JSON.parse(rawText);
+      if (validate && !validate(data)) {
+        throw new Error('响应数据不完整');
+      }
+      return { data, rawText };
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      lastErr = (err && err.name === 'AbortError')
+        ? new Error(`请求超时（>${Math.round(timeoutMs / 1000)}秒）`)
+        : err;
+      if (attempt < retries) {
+        const waitMs = delays[Math.min(attempt, delays.length - 1)] + Math.floor(Math.random() * 250);
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
+    }
+  }
+  throw lastErr || new Error('网络请求失败');
+}
+
+function decodeCompactRows(payload, pdfPreFallback = '', idOffset = 0) {
+  const pdfPre = payload.pdf_prefix || pdfPreFallback || '';
+  if (payload.v === 3 || payload.v === 2) {
+    const comps = payload.companies || [];
+    const dict = payload.dict || [];
     const dGet = (v) => (typeof v === 'number' ? (dict[v] || '') : (v || ''));
-    recs = (recJson.rows || []).map((a, idx) => {
+    return (payload.rows || []).map((a, idx) => {
       const c = comps[a[0]] || ['', '', '', '', '', ''];
       const endDate = a[18] || '';
       const obj = {
-        id: idx + 1,
+        id: idOffset + idx + 1,
         sec_code: c[0],
         sec_name: c[1],
         company_name: c[2],
@@ -1128,28 +1231,363 @@ async function initStaticData() {
       ].filter(Boolean).join('|').toLowerCase();
       return obj;
     });
-  } else {
-    const fields = recJson.fields || [];
-    recs = (recJson.rows || []).map((arr, idx) => {
-      const obj = { id: idx + 1 };
-      for (let i = 0; i < fields.length; i++) obj[fields[i]] = arr[i];
-      obj._search = [
-        obj.company_name, obj.sec_name, obj.sec_code, obj.province, obj.city,
-        obj.institution_main, obj.branch_name, obj.institution_raw, obj.product_name
-      ].filter(Boolean).join('|').toLowerCase();
-      return obj;
-    });
   }
-  state.staticRecords = recs;
-  refreshStaticMaturity(todayStr);
-  state.staticMeta = metaJson;
-  state.staticReady = true;
+  const fields = payload.fields || [];
+  return (payload.rows || []).map((arr, idx) => {
+    const obj = { id: idOffset + idx + 1 };
+    for (let i = 0; i < fields.length; i++) obj[fields[i]] = arr[i];
+    obj._search = [
+      obj.company_name, obj.sec_name, obj.sec_code, obj.province, obj.city,
+      obj.institution_main, obj.branch_name, obj.institution_raw, obj.product_name
+    ].filter(Boolean).join('|').toLowerCase();
+    return obj;
+  });
+}
 
-  // 静态云端模式 UI 调整：隐藏本地同步按钮，展示云端自动更新状态
-  document.getElementById('btnOpenSync').classList.add('hidden');
-  const cb = document.getElementById('cloudBadge');
-  cb.style.display = 'inline-flex';
-  document.getElementById('cloudBadgeText').textContent = `云端每日自动更新 · ${metaJson.generated_at || recJson.generated_at || ''}`;
+function rebuildStaticRecordsFromShards() {
+  const merged = [];
+  for (let i = 0; i < state.shardRows.length; i++) {
+    const part = state.shardRows[i];
+    if (part && part.length) {
+      for (let j = 0; j < part.length; j++) merged.push(part[j]);
+    }
+  }
+  state.staticRecords = merged;
+  state.staticMaturityDate = '';
+  refreshStaticMaturity(getBjTodayStr(0));
+  state.lastFilteredStatic = null;
+}
+
+function updateShardBarUI(showDoneBanner = false) {
+  const bar = document.getElementById('shardBar');
+  if (!bar) return;
+  const total = state.shardList.length;
+  if (!total) {
+    bar.classList.remove('show', 'warn', 'done');
+    return;
+  }
+  if (state.shardHideTimer) {
+    clearTimeout(state.shardHideTimer);
+    state.shardHideTimer = null;
+  }
+  let doneCnt = 0, errCnt = 0, loadedRows = 0;
+  const failedIds = [];
+  for (let i = 0; i < total; i++) {
+    const st = state.shardStatus[i];
+    if (st === 'done') {
+      doneCnt++;
+      loadedRows += (state.shardRows[i] ? state.shardRows[i].length : 0);
+    } else if (st === 'error') {
+      errCnt++;
+      failedIds.push(state.shardList[i].id);
+    }
+  }
+  const totalRows = (state.staticMeta && state.staticMeta.total_rows) || loadedRows;
+  const pct = Math.min(100, Math.round((doneCnt / total) * 100));
+  const titleEl = document.getElementById('shardTitle');
+  const msgEl = document.getElementById('shardMsg');
+  const fillEl = document.getElementById('shardFill');
+  const pctEl = document.getElementById('shardPct');
+  const retryBtn = document.getElementById('btnRetryShards');
+
+  fillEl.style.width = pct + '%';
+  pctEl.textContent = pct + '%';
+
+  if (doneCnt === total) {
+    bar.classList.remove('warn');
+    retryBtn.classList.add('hidden');
+    if (showDoneBanner) {
+      bar.classList.add('show', 'done');
+      titleEl.textContent = '全量历史数据已就绪';
+      msgEl.textContent = `已加载全部 ${fmtInt(loadedRows)} 条明细（已启用本地缓存，下次秒开）`;
+      state.shardHideTimer = setTimeout(() => {
+        bar.classList.remove('show', 'done');
+      }, 2400);
+    } else {
+      bar.classList.remove('show', 'done');
+    }
+    return;
+  }
+
+  if (errCnt > 0 && !state.shardPoolActive) {
+    bar.classList.add('show', 'warn');
+    bar.classList.remove('done');
+    titleEl.textContent = '部分历史分片超时/中断';
+    const preview = failedIds.slice(0, 3).join('、') + (failedIds.length > 3 ? ` 等 ${failedIds.length} 片` : '');
+    msgEl.textContent = `已加载 ${doneCnt}/${total} 片（${fmtInt(loadedRows)} 条，可正常筛选查询）；失败分片：${preview}`;
+    retryBtn.textContent = `重试失败分片 (${errCnt})`;
+    retryBtn.disabled = false;
+    retryBtn.classList.remove('hidden');
+    return;
+  }
+
+  bar.classList.add('show');
+  bar.classList.remove('warn', 'done');
+  retryBtn.classList.add('hidden');
+  titleEl.textContent = '历史分片后台补全中';
+  msgEl.textContent = `已就绪 ${doneCnt}/${total} 片（${fmtInt(loadedRows)} / ${fmtInt(totalRows)} 条），最新数据已可先看与筛选`;
+}
+
+async function syncUiAfterShardBatch(isFinal = false) {
+  rebuildStaticRecordsFromShards();
+  if (isFinal) {
+    await loadOverview();
+  }
+  await loadFilterOptions(true);
+  if (state.tab === 'records') {
+    const f = getFilterObject();
+    const isDefaultView = Object.keys(f).length === 0 && state.sort_by === 'announce_date' && state.sort_dir === 'desc';
+    const wrap = document.getElementById('desktopTableWrap');
+    const pageSize = Number(document.getElementById('pageSizeSel').value || 100);
+    const userScrolled = (wrap && wrap.scrollTop > 120) || window.scrollY > 240 || state.loadedCount > pageSize;
+    if (isDefaultView && userScrolled && state.loadedCount > 0) {
+      // 用户正在向下浏览默认倒序列表：仅静默扩展尾部池与汇总数，不打断当前滚动位置
+      const data = staticQueryRecords(f, state.sort_by, state.sort_dir, 1, pageSize);
+      state.total = data.total || 0;
+      document.getElementById('sumCount').textContent = fmtInt(data.total);
+      document.getElementById('sumAmt').textContent = fmtNum(data.total_amount_wan, 2);
+      document.getElementById('sumAmtYi').textContent = fmtNum((data.total_amount_wan || 0) / 10000, 2);
+      document.getElementById('sumComp').textContent = fmtInt(data.unique_companies);
+      document.getElementById('sumInst').textContent = fmtInt(data.unique_institutions);
+      document.getElementById('sumYld').textContent = data.avg_yield_max !== null ? data.avg_yield_max.toFixed(2) + '%' : '-';
+      state.hasMore = state.loadedCount < state.total;
+      updateLoadStatusUI();
+    } else {
+      await searchRecords(1);
+    }
+  } else if (state.tab === 'rankings') {
+    await loadRankings();
+  } else if (state.tab === 'companies') {
+    await loadCompanyRankings();
+  }
+}
+
+function scheduleShardUiSync() {
+  if (state.shardUiSyncTimer) return;
+  state.shardUiSyncTimer = setTimeout(() => {
+    state.shardUiSyncTimer = null;
+    syncUiAfterShardBatch(false).catch(() => {});
+  }, 1100);
+}
+
+async function loadSingleShard(idx, cache, pdfPre) {
+  const shard = state.shardList[idx];
+  const url = shardUrl(shard);
+  const validate = (d) => d && Array.isArray(d.rows) && (shard.rows === undefined || d.rows.length === shard.rows);
+
+  if (cache) {
+    try {
+      const hit = await cache.match(url);
+      if (hit) {
+        const data = await hit.json();
+        if (validate(data)) {
+          state.shardRows[idx] = decodeCompactRows(data, pdfPre, idx * 100000);
+          state.shardStatus[idx] = 'done';
+          state.shardFromCacheCount++;
+          return true;
+        }
+      }
+    } catch (e) {}
+  }
+
+  state.shardStatus[idx] = 'loading';
+  try {
+    const { data, rawText } = await fetchJsonWithRetry(url, {
+      retries: 4,
+      timeoutMs: 25000,
+      validate,
+    });
+    state.shardRows[idx] = decodeCompactRows(data, pdfPre, idx * 100000);
+    state.shardStatus[idx] = 'done';
+    if (cache) {
+      cache.put(url, new Response(rawText, {
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      })).catch(() => {});
+    }
+    return true;
+  } catch (e) {
+    state.shardStatus[idx] = 'error';
+    return false;
+  }
+}
+
+async function runShardPool(indices, cache, pdfPre) {
+  if (!indices.length) return;
+  state.shardPoolActive = true;
+  updateShardBarUI(false);
+  let cursor = 0;
+  let newlyDone = 0;
+
+  async function worker() {
+    while (cursor < indices.length) {
+      const idx = indices[cursor++];
+      if (state.shardStatus[idx] === 'done') continue;
+      const ok = await loadSingleShard(idx, cache, pdfPre);
+      updateShardBarUI(false);
+      if (ok) {
+        newlyDone++;
+        scheduleShardUiSync();
+      }
+    }
+  }
+
+  const workers = [];
+  const count = Math.min(SHARD_CONCURRENCY, indices.length);
+  for (let i = 0; i < count; i++) workers.push(worker());
+  await Promise.all(workers);
+
+  state.shardPoolActive = false;
+  if (state.shardUiSyncTimer) {
+    clearTimeout(state.shardUiSyncTimer);
+    state.shardUiSyncTimer = null;
+  }
+
+  const allDone = state.shardStatus.every((st) => st === 'done');
+  state.staticAllLoaded = allDone;
+  if (newlyDone > 0 || allDone) {
+    await syncUiAfterShardBatch(allDone);
+  }
+  updateShardBarUI(allDone);
+
+  if (allDone && cache) {
+    const keepUrls = new Set(state.shardList.map((s) => shardUrl(s)));
+    pruneShardCache(cache, keepUrls).catch(() => {});
+  }
+}
+
+async function retryFailedShards() {
+  if (state.shardPoolActive) return;
+  const failed = [];
+  for (let i = 0; i < state.shardStatus.length; i++) {
+    if (state.shardStatus[i] !== 'done') failed.push(i);
+  }
+  if (!failed.length) return;
+  const btn = document.getElementById('btnRetryShards');
+  if (btn) btn.disabled = true;
+  const cache = await openShardCache();
+  const pdfPre = (state.staticMeta && state.staticMeta.pdf_prefix) || '';
+  await runShardPool(failed, cache, pdfPre);
+}
+
+async function initStaticData(forceReloadMeta = false) {
+  if (state.staticReady) return;
+  if (state.staticInitPromise) return state.staticInitPromise;
+
+  state.staticInitPromise = (async () => {
+    // 1. 先拉轻量 meta.json（~10KB，国内约 0.7 秒返回），立即点亮 5 张全量 KPI 卡片
+    const metaRes = await fetchJsonWithRetry('./data/meta.json', {
+      retries: 3,
+      timeoutMs: 15000,
+      validate: (d) => d && typeof d === 'object',
+      fetchInit: forceReloadMeta ? { cache: 'reload' } : {},
+    });
+    const metaJson = metaRes.data;
+    state.staticMeta = metaJson;
+
+    document.getElementById('btnOpenSync').classList.add('hidden');
+    const cb = document.getElementById('cloudBadge');
+    cb.style.display = 'inline-flex';
+    document.getElementById('cloudBadgeText').textContent = `云端每日自动更新 · ${metaJson.generated_at || ''}`;
+
+    if (metaJson.overview) {
+      await loadOverview();
+    }
+
+    // 2. V3 分片模式：优先秒读浏览器本地缓存，缺失分片按“首屏最新分片 → 后台并发补全”加载
+    if (Array.isArray(metaJson.shards) && metaJson.shards.length > 0) {
+      const shards = metaJson.shards;
+      const pdfPre = metaJson.pdf_prefix || '';
+      state.shardList = shards;
+      state.shardRows = new Array(shards.length).fill(null);
+      state.shardStatus = new Array(shards.length).fill('pending');
+      state.shardFromCacheCount = 0;
+      state.staticAllLoaded = false;
+
+      const cache = await openShardCache();
+      // 并发探测所有本地缓存命中的分片（零网络耗时）
+      if (cache) {
+        await Promise.all(shards.map(async (s, idx) => {
+          try {
+            const hit = await cache.match(shardUrl(s));
+            if (!hit) return;
+            const d = await hit.json();
+            if (d && Array.isArray(d.rows) && (s.rows === undefined || d.rows.length === s.rows)) {
+              state.shardRows[idx] = decodeCompactRows(d, pdfPre, idx * 100000);
+              state.shardStatus[idx] = 'done';
+              state.shardFromCacheCount++;
+            }
+          } catch (e) {}
+        }));
+      }
+
+      const pending = [];
+      for (let i = 0; i < shards.length; i++) {
+        if (state.shardStatus[i] !== 'done') pending.push(i);
+      }
+
+      if (pending.length === 0) {
+        rebuildStaticRecordsFromShards();
+        state.staticAllLoaded = true;
+        state.staticReady = true;
+        updateShardBarUI(false);
+        const keepUrls = new Set(shards.map((s) => shardUrl(s)));
+        pruneShardCache(cache, keepUrls).catch(() => {});
+        return;
+      }
+
+      // 优先拉取最新 1~2 个分片（凑够 >= 1500 条），确保国内 1~2 秒内先渲染明细表
+      const priority = [];
+      let priRows = 0;
+      for (const idx of pending) {
+        priority.push(idx);
+        priRows += shards[idx].rows || 0;
+        if (priority.length >= 2 || priRows >= 1500) break;
+      }
+      const priSet = new Set(priority);
+      const rest = pending.filter((i) => !priSet.has(i));
+
+      updateShardBarUI(false);
+      await Promise.all(priority.map((idx) => loadSingleShard(idx, cache, pdfPre)));
+
+      const loadedAny = state.shardStatus.some((st) => st === 'done');
+      if (!loadedAny) {
+        throw new Error('首屏数据分片拉取失败，请检查网络连接后重试');
+      }
+
+      rebuildStaticRecordsFromShards();
+      state.staticAllLoaded = state.shardStatus.every((st) => st === 'done');
+      state.staticReady = true;
+      updateShardBarUI(false);
+
+      if (rest.length > 0) {
+        // 不阻塞首屏渲染，后台并发拉取剩余历史分片
+        runShardPool(rest, cache, pdfPre).catch(() => {});
+      } else if (state.staticAllLoaded && cache) {
+        const keepUrls = new Set(shards.map((s) => shardUrl(s)));
+        pruneShardCache(cache, keepUrls).catch(() => {});
+      }
+      return;
+    }
+
+    // 3. 兼容旧版单文件 records.json（向下兼容）
+    const recRes = await fetchJsonWithRetry(`./data/records.json?v=${DATA_VER}`, {
+      retries: 3,
+      timeoutMs: 30000,
+      validate: (d) => d && Array.isArray(d.rows),
+    });
+    const recJson = recRes.data;
+    state.staticRecords = decodeCompactRows(recJson, recJson.pdf_prefix || '', 0);
+    state.staticMaturityDate = '';
+    refreshStaticMaturity(getBjTodayStr(0));
+    state.staticAllLoaded = true;
+    state.staticReady = true;
+    document.getElementById('cloudBadgeText').textContent = `云端每日自动更新 · ${metaJson.generated_at || recJson.generated_at || ''}`;
+  })().catch((err) => {
+    state.staticInitPromise = null;
+    throw err;
+  });
+
+  return state.staticInitPromise;
 }
 
 function getFilterObject() {
@@ -1294,6 +1732,12 @@ function disclosedInstitution(r) {
 }
 
 function staticOverview() {
+  if (!state.staticAllLoaded && state.staticMeta && state.staticMeta.overview) {
+    return {
+      records: state.staticMeta.overview,
+      announcements: state.staticMeta.announcements || {},
+    };
+  }
   const recs = state.staticRecords;
   const todayStr = getBjTodayStr(0);
   refreshStaticMaturity(todayStr);
@@ -1751,7 +2195,12 @@ async function loadFilterOptions(initSelects = true) {
   citySel.value = curCity;
 
   state.allInstitutions = data.top_institutions || [];
-  renderInstCombo('');
+  const instMenu = document.getElementById('instComboMenu');
+  if (instMenu && instMenu.classList.contains('show')) {
+    renderInstCombo(document.getElementById('f_inst_main').value || '');
+  } else {
+    renderInstCombo('');
+  }
 }
 
 function onProvinceChange() {
@@ -2048,10 +2497,16 @@ async function searchRecords(page = 1) {
     if (seq === state.querySeq) {
       state.loadingMore = false;
       state.total = 0;
-      document.getElementById('recordsTbody').innerHTML = '<tr><td colspan="16" class="empty">异常</td></tr>';
-      document.getElementById('mobileCardList').innerHTML = '<div class="empty">异常</div>';
+      if (IS_STATIC && !state.staticReady) {
+        renderBootError(error);
+      } else {
+        const msg = (error && error.message) ? error.message : '网络请求异常';
+        const errHtml = `<div class="err-box"><div class="err-box-title">查询失败</div><div class="err-box-detail">${esc(msg)}</div><button type="button" class="btn btn-primary btn-sm" onclick="searchRecords(1)">重新查询</button></div>`;
+        document.getElementById('recordsTbody').innerHTML = `<tr><td colspan="16" class="empty">${errHtml}</td></tr>`;
+        document.getElementById('mobileCardList').innerHTML = `<div class="empty">${errHtml}</div>`;
+        showToast(`查询失败：${msg}`);
+      }
       updateLoadStatusUI();
-      showToast('异常');
     }
     return;
   }
@@ -2471,13 +2926,17 @@ function goRevPage(d) {
 function exportExcel(full = false) {
   if (IS_STATIC) {
     if (full || Object.keys(getFilterObject()).length === 0) {
+      const verTag = encodeURIComponent((state.staticMeta && state.staticMeta.generated_at) || DATA_VER);
       const a = document.createElement('a');
-      a.href = `./data/all.xlsx?v=${DATA_VER}`;
+      a.href = `./data/all.xlsx?v=${verTag}`;
       a.download = `A股现金管理汇总_${getBjTodayStr(0).replace(/-/g, '')}.xlsx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
     } else {
+      if (!state.staticAllLoaded) {
+        showToast('历史分片补全中，当前导出仅含已加载分片');
+      }
       downloadFilteredXlsxClient(state.lastFilteredStatic || []);
     }
     return;
@@ -2553,22 +3012,44 @@ async function pollSyncStatus(showFinished = false) {
   }
 }
 
-window.addEventListener('DOMContentLoaded', async () => {
-  updateFollowedCountBadge();
+function renderBootError(error) {
+  const detail = (error && error.message) ? error.message : '网络连接超时或中断';
+  const box = `<div class="err-box">
+    <div class="err-box-title">数据加载失败（网络超时或连接中断）</div>
+    <div class="err-box-detail">原因：${esc(detail)}</div>
+    <button type="button" class="btn btn-primary btn-sm" onclick="retryStaticBoot()">重新加载数据</button>
+  </div>`;
+  document.getElementById('recordsTbody').innerHTML = `<tr><td colspan="16" class="empty">${box}</td></tr>`;
+  document.getElementById('mobileCardList').innerHTML = `<div class="empty">${box}</div>`;
+  showToast(`加载失败：${detail}`);
+}
+
+async function bootPlatform(forceReloadMeta = false) {
+  if (IS_STATIC) {
+    document.getElementById('btnOpenSync').classList.add('hidden');
+  }
+  document.getElementById('recordsTbody').innerHTML = '<tr><td colspan="16" class="empty">正在连接云端并加载最新数据分片...</td></tr>';
+  document.getElementById('mobileCardList').innerHTML = '<div class="empty">正在连接云端并加载最新数据分片...</div>';
   try {
-    if (IS_STATIC) await initStaticData();
+    if (IS_STATIC) await initStaticData(forceReloadMeta);
     await Promise.all([loadOverview(), loadFilterOptions(true)]);
   } catch (error) {
-    document.getElementById('recordsTbody').innerHTML = '<tr><td colspan="16" class="empty">异常</td></tr>';
-    document.getElementById('mobileCardList').innerHTML = '<div class="empty">异常</div>';
-    showToast('异常');
-    initInfiniteScroll();
+    renderBootError(error);
+    if (!state.scrollInited) {
+      initInfiniteScroll();
+      state.scrollInited = true;
+    }
     return;
   }
   await searchRecords(1);
-  initInfiniteScroll();
-  if (!IS_STATIC) pollSyncStatus();
-  else {
+  if (!state.scrollInited) {
+    initInfiniteScroll();
+    state.scrollInited = true;
+  }
+  if (!IS_STATIC) {
+    pollSyncStatus();
+  } else if (!state.midnightTimerStarted) {
+    state.midnightTimerStarted = true;
     let renderedDay = getBjTodayStr();
     setInterval(async () => {
       const today = getBjTodayStr();
@@ -2578,6 +3059,17 @@ window.addEventListener('DOMContentLoaded', async () => {
       }
     }, 60000);
   }
+}
+
+function retryStaticBoot() {
+  state.staticReady = false;
+  state.staticInitPromise = null;
+  bootPlatform(true);
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  updateFollowedCountBadge();
+  bootPlatform(false);
 });
 </script>
 </body>
