@@ -75,9 +75,10 @@ WEALTH_SUB_KEYWORDS = (
 )
 
 FLEXIBLE_KEYWORDS = (
-    "随时", "无固定", "开放式", "开放", "活期", "T+0", "T+1", "t+0", "t+1",
+    "随时", "无固定", "开放式", "开放", "活期", "T+0", "T+1", "t+0", "t+1", "T+7", "t+7",
     "工作日可赎", "每日可赎", "可转让", "按日", "滚动", "不定期", "通知存款",
     "协定存款", "无期限", "永久", "长期", "视情况",
+    "随存随取", "随时支取", "随取随用", "随买随卖", "到期日不确定", "按需赎回",
     "以认购方的赎回时间为准", "以委托人的赎回时间为准", "以具体赎回日期为准", "以实际赎回",
 )
 
@@ -141,7 +142,7 @@ def normalize_institution(raw: str, body_text: str = "") -> Tuple[str, str, str]
     返回 (institution_type, institution_main, branch_name)
     """
     text = clean_text(raw)
-    if not text or text in ("-", "--", "/", "无", "不适用"):
+    if not text or text in ("-", "--", "—", "——", "－", "–", "/", "无", "不适用", "N/A", "暂无", "未披露"):
         return ("其他", "", "未披露")
 
     # 去掉前缀序号或括号备注
@@ -635,7 +636,17 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
     若原文为外币并附带人民币折算（如 '1,100亿印尼盾（约4,157.01万人民币）'），自动提取人民币折算值！
     """
     raw = clean_text(val_raw)
-    if not raw or raw in ("-", "--", "/", "无", "不适用"):
+    if not raw or raw in ("-", "--", "—", "——", "－", "/", "无", "不适用"):
+        return (None, "人民币")
+
+    # 拒绝产品说明书公式/起点条款（如博闻科技、天佑德酒）以及串列误落入金额列的产品全称（如格利尔 CSDVY202403953）
+    if len(raw) > 36 and any(
+        k in raw for k in ("起点金额", "认购起点", "份额面值", "四舍五入", "整数倍", "计算公式", "到期兑付金额=")
+    ):
+        return (None, "人民币")
+    if any(
+        k in raw for k in ("结构性存款", "大额存单", "理财产品", "收益凭证", "资产管理计划", "集合资金信托", "定期存款", "通知存款", "协定存款")
+    ) and not any(k in raw for k in ("人民币", "万元", "亿元", "基本存款额度", "起存金额", "基本额度")):
         return (None, "人民币")
 
     # 优先检查括号内是否已折算为人民币（常见于海外子公司印尼盾/越南盾/美元存款公告，兼容跨行截断缺右括号）
@@ -692,8 +703,17 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
     elif "林吉特" in combined_unit or "马币" in combined_unit or "MYR" in upper_u:
         currency = "林吉特"
 
+    # 纠偏公告原文偶发笔误千分位：
+    # 1) 全角逗号 '10，000' -> '10,000'（世运电路）
+    # 2) 末尾小数点误打成逗号 '8,000,00' -> '8,000.00'（永和股份）
+    # 3) 中间两位错位千分位 '50,00,000.00' -> '5,000,000.00'（协昌科技）
+    # 4) 千分位误打成句点 '15.000.00' -> '15,000.00'（斯达半导）
+    raw_num_scan = raw.replace("，", ",")
+    raw_num_scan = re.sub(r"(\d{1,3}(?:,\d{3})+),(\d{2})(?!\d)", r"\1.\2", raw_num_scan)
+    raw_num_scan = re.sub(r"(\d{1,3}),(\d{2}),(\d{3})", r"\1\2,\3", raw_num_scan)
+    raw_num_scan = re.sub(r"(\d{1,3})\.(\d{3})(?=\.\d{1,2}(?:\D|$))", r"\1,\2", raw_num_scan)
     # 抽取数值（注意：带千分位逗号的分支必须至少包含一个逗号，避免 1000 被截断成 100！）
-    m = re.search(r"([+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[+-]?\d+(?:\.\d+)?)", raw)
+    m = re.search(r"([+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[+-]?\d+(?:\.\d+)?)", raw_num_scan)
     if not m:
         return (None, currency)
     num_str = m.group(1).replace(",", "")
@@ -701,6 +721,15 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
         num = float(num_str)
     except ValueError:
         return (None, currency)
+
+    # 若表头/表前已明确为“万元”，单元格仅在括号中补充外币币种（如 '9.60（美元）'）表示 9.60 万美元，不得误降级为“元”
+    raw_for_yuan_chk = re.sub(
+        r"[（(]\s*(?:美元|港元|港币|欧元|日元|英镑|澳元|新币|新加坡元|台币|新台币|泰铢|韩元|林吉特|USD|HKD|EUR|JPY|GBP|AUD|SGD|TWD|THB|KRW|MYR)\s*[）)]",
+        "",
+        raw,
+        flags=re.I,
+    )
+    has_tbl_wan = bool(re.search(r"[万亿千]", f"{header_raw or ''}|{table_unit_hint or ''}"))
 
     # 判定单位优先级：单元格自带 > 表头 > 表前提示 > 数量级启发式
     unit = None
@@ -712,7 +741,7 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
         unit = "wan"
     elif re.search(r"千元", raw):
         unit = "qian"
-    elif re.search(r"(?:元|美元|港元|港币|欧元)", raw):
+    elif re.search(r"(?:元|美元|港元|港币|欧元)", raw_for_yuan_chk) and not (has_tbl_wan and raw_for_yuan_chk != raw):
         unit = "yuan"
     elif re.search(r"亿", header_raw or ""):
         unit = "yi"
@@ -752,7 +781,12 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
     elif unit == "yuan":
         val_wan = num / 10000.0
     elif unit == "wan":
-        val_wan = num
+        # 纠偏专项报告/公告表头误标“万元”而正文单元格实际填“元”的极端放大（如新洁能 50,000,000.00）：
+        # 单笔人民币理财若在“万元”列写出 >= 1,000,000（即 >= 100亿元/笔）且单元格自身未写“万/亿”，实为“元”
+        if currency == "人民币" and abs(num) >= 1_000_000 and not re.search(r"[万亿]", raw):
+            val_wan = num / 10000.0
+        else:
+            val_wan = num
     else:
         # 未标注单位时：单笔理财如果数值 >= 1,000,000（即若按万元算>=100亿），极大概率原单位是“元”
         if abs(num) >= 1_000_000:
@@ -760,11 +794,11 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
         else:
             val_wan = num
 
-    # 超大面额小币种（印尼盾/越南盾/韩元）若公告未附折合人民币，按参考汇率折算为万元人民币，避免将数千亿印尼盾直接计入人民币总额
-    if currency == "印尼盾" and val_wan >= 100_000:
+    # 超大面额小币种（印尼盾/越南盾）若公告未附折合人民币，按参考汇率折算为万元人民币，避免将亿级印尼盾/越南盾直接计入人民币总额或收益
+    if currency == "印尼盾" and abs(val_wan) >= 10:
         val_wan = val_wan / 2250.0
         currency = "人民币"
-    elif currency == "越南盾" and val_wan >= 100_000:
+    elif currency == "越南盾" and abs(val_wan) >= 10:
         val_wan = val_wan / 3500.0
         currency = "人民币"
 
@@ -777,6 +811,17 @@ def parse_income_wan(
     principal_wan: Optional[float] = None,
     table_unit_hint: str = "",
 ) -> Optional[float]:
+    raw_c = clean_text(val_raw)
+    if not raw_c:
+        return None
+    # 拦截“部分赎回，剩余500万元”/“尚未赎回”等把剩余本金写在收益列的描述（如久其软件）
+    if any(k in raw_c for k in ("剩余", "尚未赎回", "未赎回", "未到期", "余额", "部分赎回")):
+        m_inc_only = re.search(r"(?:实际收益|收益|利息)[：:为]?([+-]?[\d,]+(?:\.\d+)?\s*[万亿千]?元?)", raw_c)
+        if m_inc_only:
+            val_raw = m_inc_only.group(1)
+        else:
+            return None
+
     val_wan, _ = parse_amount_wan(val_raw, header_raw, table_unit_hint)
     if val_wan is None:
         return None
@@ -795,6 +840,16 @@ def parse_income_wan(
     if not has_explicit_unit:
         if principal_wan and principal_wan > 0 and val_wan > principal_wan * 0.25 and val_wan > 50:
             val_wan = round(val_wan / 10000.0, 4)
+    elif (
+        principal_wan
+        and principal_wan > 0
+        and val_wan > principal_wan * 0.5
+        and val_wan > 100
+        and not re.search(r"[万亿]", val_raw or "")
+        and (val_wan / 10000.0) <= principal_wan * 0.2
+    ):
+        # 兼容表头误标“万元”但实际收益单元格填“元”导致收益超过本金50%的情形
+        val_wan = round(val_wan / 10000.0, 4)
     return val_wan
 
 
@@ -922,8 +977,8 @@ def parse_yield_rate(raw: str) -> Tuple[str, Optional[float], Optional[float]]:
     ymin = round(min(vals), 4)
     ymax = round(max(vals), 4)
 
-    # 若原文已是简洁区间，或原文过长（冗长分档说明/条款）但已精准提炼出明确 % 收益区间，则统一显示简洁区间
-    if re.fullmatch(r"[\d.\s%\-~—–至到/或负－]+", text) or len(text) > 16:
+    # 若原文已是简洁区间，或原文过长/混入尾注（冗长分档说明/条款/跨行尾注）但已精准提炼出明确 % 收益区间，则统一显示简洁区间
+    if re.fullmatch(r"[\d.\s%\-~—–至到/或负－]+", text) or len(text) > 16 or "万元" in text or "。" in text:
         # 特殊：仅固定部分已知而浮动是期权公式（如 惠城环保 “固定1.2% + Max[...]”）保留简洁提示
         if "浮动收益率" in text and any(k in text for k in ("Max", "期初价格", "收盘价格")):
             pretty = f"固定{ymin:g}%+浮动"
@@ -972,6 +1027,17 @@ def parse_single_date(raw: str) -> Tuple[str, str]:
     m3 = re.fullmatch(r"月(\d{1,2})日(20\d{2})年(\d{1,2})", text)
     if m3:
         d, y, mo = int(m3.group(1)), int(m3.group(2)), int(m3.group(3))
+        try:
+            dt = date(y, mo, d)
+            s = dt.strftime("%Y-%m-%d")
+            return (s, s)
+        except ValueError:
+            pass
+
+    # 匹配 PDF 窄列切掉首位 '2' 的日期片段（如金道科技：'025年1月7日' -> '2025-01-07'）
+    m4 = re.fullmatch(r"0(2\d)[年./\-](\d{1,2})[月./\-](\d{1,2})日?", text)
+    if m4:
+        y, mo, d = int("20" + m4.group(1)), int(m4.group(2)), int(m4.group(3))
         try:
             dt = date(y, mo, d)
             s = dt.strftime("%Y-%m-%d")
@@ -1036,9 +1102,61 @@ def parse_date_range(raw: str) -> Tuple[str, str, str, str]:
     return ("", "", "", text)
 
 
+_CN_TERM_NUM_MAP = {
+    "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+    "六": 6, "七": 7, "八": 8, "九": 9,
+}
+
+
+def _cn_to_int(s: str) -> Optional[int]:
+    if not s:
+        return None
+    if s == "十":
+        return 10
+    if "百" in s:
+        parts = s.split("百", 1)
+        h = _CN_TERM_NUM_MAP.get(parts[0], 1 if not parts[0] else 0)
+        if h <= 0:
+            return None
+        rem = parts[1].lstrip("零")
+        if not rem:
+            return h * 100
+        sub = _cn_to_int(rem)
+        return (h * 100 + sub) if sub is not None else None
+    if "十" in s:
+        parts = s.split("十", 1)
+        tens = 1 if not parts[0] else _CN_TERM_NUM_MAP.get(parts[0], 0)
+        if tens <= 0:
+            return None
+        ones = 0 if not parts[1] else _CN_TERM_NUM_MAP.get(parts[1], -1)
+        return (tens * 10 + ones) if ones >= 0 else None
+    if len(s) == 1 and s in _CN_TERM_NUM_MAP:
+        return _CN_TERM_NUM_MAP[s]
+    return None
+
+
+def _normalize_cn_term(t: str) -> str:
+    """将期限里的中文数字规整为阿拉伯数字（如 '一个月' -> '1个月', '三个月' -> '3个月', '半年' -> '6个月', '七天' -> '7天'）"""
+    if not t:
+        return t
+    t = t.replace("半年", "6个月").replace("半个月", "15天")
+
+    def _rep(m: re.Match) -> str:
+        val = _cn_to_int(m.group(1))
+        if val is None:
+            return m.group(0)
+        return f"{val}{m.group(2)}"
+
+    return re.sub(
+        r"([一二两三四五六七八九十百零]{1,5})((?:个?(?:自然|交易|工作)?)?[天日]|个?月|年)",
+        _rep,
+        t,
+    )
+
+
 def estimate_end_date(start_iso: str, term_raw: str) -> str:
     """
-    若公告只写了起息日 + 期限（如 30天 / 3个月 / 1年），推算标准到期日 iso 供内部判断到期状态
+    若公告只写了起息日 + 期限（如 30天 / 3个月 / 一个月 / 1年 / 持有182个自然日），推算标准到期日 iso 供内部判断到期状态
     """
     if not start_iso or not term_raw:
         return ""
@@ -1052,6 +1170,7 @@ def estimate_end_date(start_iso: str, term_raw: str) -> str:
     t = re.sub(r"20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?", "", t)
     t = re.sub(r"20\d{2}年\d{1,2}月?", "", t)
     t = re.sub(r"(?<!\d)\d{1,2}月\d{1,2}日", "", t)
+    t = _normalize_cn_term(t)
     total_days = 0
     work_days = 0
     matched = False
