@@ -710,6 +710,19 @@ def refresh_maturity_statuses(db_path: Path = DB_PATH, today_str: Optional[str] 
     consolidate_bse_code_migrations(db_path)
     today_str = today_str or date.today().strftime("%Y-%m-%d")
     with get_conn(db_path) as conn:
+        # 保障重扫/新增明细自动继承 companies 表中已缓存的省市区域，避免区域列出现空白
+        conn.execute(
+            """
+            UPDATE records
+            SET province = COALESCE(NULLIF((SELECT c.province FROM companies c WHERE c.sec_code = records.sec_code), ''), province, ''),
+                city     = COALESCE(NULLIF((SELECT c.city     FROM companies c WHERE c.sec_code = records.sec_code), ''), city, '')
+            WHERE (province IS NULL OR province = '' OR province = '未知')
+              AND EXISTS (
+                  SELECT 1 FROM companies c
+                  WHERE c.sec_code = records.sec_code AND c.province IS NOT NULL AND c.province != '' AND c.province != '未知'
+              )
+            """
+        )
         conn.create_function("has_explicit_end_date", 2, _has_explicit_end_date, deterministic=True)
         # 已入库的旧解析结果可能把“不可随时赎回”当成了灵活赎回。
         denied_flex = conn.execute(
