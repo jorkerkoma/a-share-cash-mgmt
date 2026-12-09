@@ -412,7 +412,7 @@ def _map_header_columns(header_cells: List[str]) -> Dict[str, int]:
             if field_name == "institution" and any(bad in h for bad in ("账号", "帐号", "理财产品", "结构性", "存款产品")):
                 continue
             if field_name == "amount" and (
-                any(k in h for k in ("赎回", "收回", "未到期", "逾期"))
+                any(k in h for k in ("赎回", "收回", "未到期", "逾期", "减值", "计提", "受限"))
                 or ("收益" in h and "本金" not in h)
             ):
                 continue
@@ -429,6 +429,8 @@ def _map_header_columns(header_cells: List[str]) -> Dict[str, int]:
             if field_name == "product_type" and any(k in h for k in ("资金", "关联", "机构", "受托人", "委托人", "受托方", "委托方", "发行方", "发行人", "签约方")):
                 continue
             if field_name == "date_range" and any(k in h for k in ("起息", "到期", "到息", "开始", "结束", "起始", "终止")):
+                continue
+            if field_name == "redeem_amount" and any(k in h for k in ("逾期", "未收回", "尚未收回", "未到期", "减值")):
                 continue
             if field_name == "redeem_amount" and "赎回" in h and "本金" in h:
                 mapping[field_name] = col_idx
@@ -984,7 +986,23 @@ def _classify_table(
     # 凡是含“是否赎回 / 到期状态 / 本金收回情况”或“未到期金额+赎回金额”的，且非“本次赎回/本次购买”章节，为滚动汇总表
     if "is_redeemed" in col_map and not is_explicit_current_sec:
         return "summary_12m"
-    if "unredeemed" in col_map and ("redeem_amount" in col_map or "actual_income" in col_map) and not is_explicit_current_sec:
+    # 上交所 2025/2026 标准 13 列进展/赎回明细表（含产品起始日-到期日 + 未到期金额 + 实际收益，无独立赎回本金列）属于当期主表，
+    # 仅在章节明确提及 12 个月/历史滚动时才归为 summary_12m（已在上方 973 行拦截），防止误触发正文正则兜底抓出合计行
+    is_sse_13col_detail = (
+        ("product_name" in col_map)
+        and ("institution" in col_map)
+        and ("date_range" in col_map)
+        and ("amount" in col_map)
+        and ("unredeemed" in col_map)
+        and ("actual_income" in col_map)
+        and ("redeem_amount" not in col_map)
+    )
+    if (
+        "unredeemed" in col_map
+        and ("redeem_amount" in col_map or "actual_income" in col_map)
+        and not is_explicit_current_sec
+        and not is_sse_13col_detail
+    ):
         return "summary_12m"
 
     # 2. 判断是否为本次到期赎回表（先剥离书名号内引用的历史公告标题，避免干扰本次章节判断）
@@ -1006,11 +1024,21 @@ def _classify_table(
     buy_override_near = (not redeem_tail) and (not has_redeem_word_near) and (
         any(k in above_clean[-60:] for k in buy_kws) or any(k in sec_clean for k in buy_kws)
     )
-    if redeem_tail or has_explicit_actual_income:
+    # 上交所 2025/2026 标准 13 列进展表同时包含“实际收益或损失”和“未到期金额”列，纯新购表也会带这两列，不能仅凭列名强制归为 redeem
+    is_sse_progress_mixed = (
+        ("unredeemed" in col_map)
+        and ("actual_income" in col_map)
+        and ("redeem_amount" not in col_map)
+    )
+    if redeem_tail or (has_explicit_actual_income and not (is_sse_progress_mixed and not has_redeem_word_near)):
         return "redeem"
     if any(re.search(h, above_clean) for h in REDEEM_SECTION_HINTS) and not buy_override_near:
         return "redeem"
-    if ("redeem_amount" in col_map or "actual_income" in col_map or "actual_yield" in col_map) and not (
+    if (
+        "redeem_amount" in col_map
+        or ("actual_income" in col_map and not (is_sse_progress_mixed and not has_redeem_word_near))
+        or "actual_yield" in col_map
+    ) and not (
         buy_override_near and "redeem_amount" not in col_map and "actual_yield" not in col_map
     ):
         return "redeem"
@@ -1107,6 +1135,9 @@ def _try_parse_kv_table(
             k = _norm_kv_key(row[0]) if len(row) > 0 else ""
             v = clean_keep_spaces(row[1]) if len(row) > 1 else ""
             if k and v:
+                if k in kv and len(kv) >= 4:
+                    kv_list.append(kv)
+                    kv = {}
                 kv[k] = v
         if len(kv) >= 4:
             kv_list.append(kv)
@@ -1186,6 +1217,10 @@ def _try_parse_kv_table(
             exclude=("提示", "控制", "措施", "防范", "分析", "评估", "管理"),
         )
         amt_k, amt_raw = find_val(("认购金额", "认购本金", "购买金额", "投资金额", "委托金额", "产品金额", "金额", "本金", "赎回金额"))
+        kv_redeem_k, kv_redeem_raw = find_val(
+            ("赎回金额", "赎回本金", "收回金额", "收回本金", "到期收回金额"),
+            exclude=("逾期", "未收回", "尚未收回", "未到期"),
+        )
         _, curr_raw = find_val(("币种",))
         _, rate_raw = find_val(("年化收益率", "预计年收益率", "预期年化", "收益率", "年化利率"))
         _, start_raw = find_val(("起息日", "起算日", "起始日", "起始时间", "开始日", "委托认购日", "认购日期", "购买日", "认购日", "成立日", "存入日", "生效日", "投资起始"))
@@ -1242,6 +1277,13 @@ def _try_parse_kv_table(
         if amount_wan is None or amount_wan <= 0:
             continue
 
+        kv_redeem_wan = None
+        if kv_redeem_raw:
+            rv, _ = parse_amount_wan(kv_redeem_raw, f"{kv_redeem_k} {curr_raw}")
+            if rv is not None and rv > 0:
+                kv_redeem_wan = rv
+        kv_is_redeem_card = kv_redeem_wan is not None
+
         inst_type, inst_main, branch_name = normalize_institution(inst_raw, full_text)
         y_disp, y_min, y_max = parse_yield_rate(rate_raw)
         s_disp, s_iso = "", ""
@@ -1260,9 +1302,23 @@ def _try_parse_kv_table(
             s_disp, s_iso = parse_single_date(start_raw)
         if not e_disp and end_raw:
             e_disp, e_iso = parse_single_date(end_raw)
-        if not e_iso and term_raw:
-            base_dt = s_iso or ann.get("announce_date", "")
-            est = estimate_end_date(base_dt, term_raw)
+
+        inc_not_matured = any(k in (inc_raw or "") for k in ("未到期", "尚未", "未赎回", "存续"))
+        income_wan = None if inc_not_matured else (parse_income_wan(inc_raw, inc_k, amount_wan) if inc_raw else None)
+        if kv_is_redeem_card and income_wan is None and amt_k != kv_redeem_k and kv_redeem_wan > amount_wan:
+            diff_inc = round(kv_redeem_wan - amount_wan, 4)
+            if 0 < diff_inc < amount_wan * 0.5:
+                income_wan = diff_inc
+
+        # 赎回卡片/已获实际收益卡片/无固定期限开放式产品绝不用公告日+期限向未来硬推到期日
+        if (
+            not e_iso
+            and term_raw
+            and not _has_flexible_clause(term_raw)
+            and not (kv_is_redeem_card or (income_wan is not None and not s_iso))
+        ):
+            base_dt = s_iso or ("" if is_kv_summary else ann.get("announce_date", ""))
+            est = estimate_end_date(base_dt, term_raw) if base_dt else ""
             if est:
                 e_iso = est
                 if not e_disp:
@@ -1272,8 +1328,6 @@ def _try_parse_kv_table(
         if is_kv_summary and end_cutoff and e_iso and e_iso < end_cutoff:
             continue
 
-        inc_not_matured = any(k in (inc_raw or "") for k in ("未到期", "尚未", "未赎回", "存续"))
-        income_wan = None if inc_not_matured else (parse_income_wan(inc_raw, inc_k, amount_wan) if inc_raw else None)
         sec_ctx = clean_text(f"{table.section_heading}{table.context_above[-60:]}")
         kv_buy_override = (
             any(k in sec_ctx for k in ("本次购买", "继续购买", "继续进行", "基本情况", "购买了", "认购了", "产品要素"))
@@ -1282,7 +1336,8 @@ def _try_parse_kv_table(
         rec_type = (
             "到期赎回"
             if (
-                income_wan is not None
+                kv_is_redeem_card
+                or income_wan is not None
                 or (not inc_not_matured and _has_actual_early_redemption(remark_raw))
                 or (
                     not kv_buy_override
@@ -1295,7 +1350,7 @@ def _try_parse_kv_table(
             else "本次新购"
         )
         ann_date_str = ann.get("announce_date", "")
-        if rec_type == "到期赎回" and (inc_not_matured or (e_iso and ann_date_str and e_iso > ann_date_str)):
+        if rec_type == "到期赎回" and not kv_is_redeem_card and (inc_not_matured or (e_iso and ann_date_str and e_iso > ann_date_str)):
             is_early = False
             if not inc_not_matured:
                 ctx_kv = f"{ann.get('title', '')} {table.section_heading} {table.context_above} {remark_raw}"
@@ -1317,6 +1372,16 @@ def _try_parse_kv_table(
                 rec_type = "本次新购"
                 if e_iso and ann_date_str and e_iso > ann_date_str:
                     income_wan = None
+
+        # 上交所 2025/2026 新模板首页「重要内容提示」极简摘要卡片（4~6行、缺起息日/到期日/收益率）
+        is_minimal_kv_card = (
+            ncols == 2
+            and len(kv) <= 6
+            and not start_raw
+            and not end_raw
+            and not range_raw
+            and not rate_raw
+        )
 
         kv_prod_std = normalize_product_type(prod_name, prod_type_raw)
         kv_fund_src = normalize_fund_source(fund_raw, ann.get("fund_source_hint", ""))
@@ -1343,6 +1408,7 @@ def _try_parse_kv_table(
             "product_type_raw": prod_type_raw,
             "risk_level": kv_risk_lvl,
             "_risk_explicit": bool(kv_risk_exp),
+            "_minimal_kv_card": bool(is_minimal_kv_card),
             "amount_wan": amount_wan,
             "amount_raw": amt_raw,
             "currency": currency,
@@ -1899,11 +1965,16 @@ def _rows_to_records(
                         term_raw = f"{term_raw}天"
 
         # 兼容将期限（如 '一个月'/'三个月'/'持有182个自然日'/'365天持有'/'不超过12个月'）直接写在到期日列的情形（巨能股份/康美特/永新股份/中兰环保）
+        # 仅在有明确起息日、或属于当期新购公告时按期限推算到期日；历史汇总表/专项报告/到期赎回表缺起息日时绝不用公告日盲推未来到期日！
         est_term_src = term_raw
         if not est_term_src and not end_iso and end_disp and not _has_flexible_clause(end_disp):
             est_term_src = end_disp
-        if not end_iso and est_term_src:
-            base_dt = start_iso or ("" if only_recent_window else ann.get("announce_date", ""))
+        if not end_iso and est_term_src and not _has_flexible_clause(est_term_src):
+            base_dt = start_iso or (
+                ""
+                if (only_recent_window or special_report or record_type == "到期赎回")
+                else ann.get("announce_date", "")
+            )
             est_iso = estimate_end_date(base_dt, est_term_src) if base_dt else ""
             if est_iso:
                 end_iso = est_iso
@@ -1938,6 +2009,13 @@ def _rows_to_records(
         if not y_disp and actual_yield_raw:
             y_disp, y_min, y_max = parse_yield_rate(actual_yield_raw)
 
+        unredeemed_raw = get_cell(row, "unredeemed")
+        unredeemed_wan = None
+        if unredeemed_raw and not re.fullmatch(r"[\s\-—/－无不适用]+", unredeemed_raw):
+            u_val, _ = parse_amount_wan(unredeemed_raw, get_hdr("unredeemed"), eff_unit_hint)
+            if u_val is not None:
+                unredeemed_wan = u_val
+
         row_not_matured = any(k in (income_raw or "") for k in ("未到期", "尚未到期", "未赎回", "尚未收回", "尚未赎回", "存续")) or any(
             k in (redeemed_flag or "") for k in ("未到期", "尚未到期", "未赎回", "否")
         )
@@ -1961,6 +2039,9 @@ def _rows_to_records(
                 if row_not_matured
                 else (parse_income_wan(income_raw, eff_inc_hdr, amount_wan, income_unit_hint) if income_raw else None)
             )
+        # 上交所 13 列进展表：未到期金额 > 0 且无实际收益（如“不适用”/“-”）必为未到期新购行
+        if unredeemed_wan is not None and unredeemed_wan > 0 and actual_income_wan is None:
+            row_not_matured = True
 
         end_cutoff, start_cutoff = _history_cutoffs(ann)
         if special_report:
@@ -2026,6 +2107,7 @@ def _rows_to_records(
                         and "赎回" in trade_dir_raw
                         and (actual_income_wan is not None or (end_iso and ann.get("announce_date", "") and end_iso <= ann.get("announce_date", "")))
                     )
+                    or (("unredeemed" in col_map) and actual_income_wan is not None)
                     or _has_actual_early_redemption(f"{redeemed_flag} {trade_dir_raw} {get_cell(row, 'remark')}")
                 )
             ):
@@ -3396,16 +3478,20 @@ def parse_pdf_announcement(
         extracted: List[Dict[str, Any]] = []
         summary_tables: List[Tuple[ExtractedTable, List[str], List[List[str]], Dict[str, int]]] = []
         kv_summary_recs: List[Dict[str, Any]] = []
+        minimal_kv_recs: List[Dict[str, Any]] = []
 
         for tb in merged:
             # 优先识别 2..8 列竖排键值对/多产品对照表（如森霸传感、中鼎股份、设研院）；专项报告跳过防误匹配对照表
             if not is_special_report and tb.rows and 2 <= len(tb.rows[0]) <= 8:
                 kv_recs = _try_parse_kv_table(ann, company_name, full_text, tb)
                 if kv_recs:
-                    if str(kv_recs[0].get("parse_method") or "").endswith("_summary12m"):
-                        kv_summary_recs.extend(kv_recs)
-                    else:
-                        extracted.extend(kv_recs)
+                    for kr in kv_recs:
+                        if kr.get("_minimal_kv_card"):
+                            minimal_kv_recs.append(kr)
+                        elif str(kr.get("parse_method") or "").endswith("_summary12m"):
+                            kv_summary_recs.append(kr)
+                        else:
+                            extracted.append(kr)
                     continue
 
             header, body_rows = _prepare_table_header_and_body(tb.rows)
@@ -3449,6 +3535,46 @@ def parse_pdf_announcement(
         if summary_recs:
             extracted = _merge_and_enrich_summary_records(extracted, summary_recs)
 
+        # 处理首页「重要内容提示」极简摘要卡片：
+        # 若正文完整明细表已覆盖该产品（同受托机构 + 产品名相容或金额一致），直接丢弃冗余摘要框，防止造假/重复；
+        # 仅当正文完全无该笔明细表记录时，才保留兜底。
+        if minimal_kv_recs:
+            if not extracted:
+                extracted = list(minimal_kv_recs)
+            else:
+                def _covered_by_detail(mk: Dict[str, Any]) -> bool:
+                    m_inst = clean_text(mk.get("institution_main") or "")
+                    m_prod = clean_text(mk.get("product_name") or "")
+                    m_amt = mk.get("amount_wan")
+                    for dr in extracted:
+                        d_inst = clean_text(dr.get("institution_main") or "")
+                        d_prod = clean_text(dr.get("product_name") or "")
+                        d_amt = dr.get("amount_wan")
+                        exact_prod = len(m_prod) >= 6 and m_prod == d_prod
+                        inst_compat = (
+                            not m_inst
+                            or not d_inst
+                            or m_inst == "未披露"
+                            or d_inst == "未披露"
+                            or m_inst == d_inst
+                            or (len(m_inst) >= 4 and len(d_inst) >= 4 and (m_inst in d_inst or d_inst in m_inst))
+                        )
+                        if not inst_compat and not exact_prod:
+                            continue
+                        prod_hit = bool(m_prod and d_prod and (m_prod == d_prod or m_prod in d_prod or d_prod in m_prod))
+                        amt_hit = (
+                            m_amt is not None
+                            and d_amt is not None
+                            and abs(float(m_amt) - float(d_amt)) <= 0.05
+                        )
+                        if prod_hit or amt_hit:
+                            return True
+                    return False
+
+                for mk in minimal_kv_recs:
+                    if not _covered_by_detail(mk):
+                        extracted.append(mk)
+
         # 若常规新购记录缺少起息日或到期日为推算值，尝试用同公告「合同主要条款」竖表/正文回填精确日期与风险级别
         if extracted and not is_special_report:
             _enrich_records_from_contract_clauses(extracted, merged, full_text)
@@ -3473,6 +3599,7 @@ def parse_pdf_announcement(
         if records:
             for r in records:
                 r.pop("_risk_explicit", None)
+                r.pop("_minimal_kv_card", None)
             return (company_name, "parsed", f"专项报告提取{len(records)}条记录", records)
         return (company_name, "skipped", "专项报告无逐笔现金管理明细表", [])
 
@@ -3583,6 +3710,7 @@ def parse_pdf_announcement(
     if records:
         for r in records:
             r.pop("_risk_explicit", None)
+            r.pop("_minimal_kv_card", None)
         return (company_name, "parsed", f"提取{len(records)}条记录", records)
 
     if ann.get("ann_category") in ("待识别", "额度授权") and any(
