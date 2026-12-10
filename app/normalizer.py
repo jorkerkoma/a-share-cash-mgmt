@@ -76,7 +76,7 @@ WEALTH_SUB_KEYWORDS = (
 
 FLEXIBLE_KEYWORDS = (
     "随时", "无固定", "开放式", "开放", "活期", "T+0", "T+1", "t+0", "t+1", "T+7", "t+7",
-    "工作日可赎", "每日可赎", "可转让", "按日", "滚动", "不定期", "通知存款",
+    "工作日可赎", "每日可赎", "可转让", "按日", "滚动", "滚存", "不定期", "通知存款",
     "协定存款", "无期限", "永久", "长期", "视情况",
     "随存随取", "随时支取", "随取随用", "随买随卖", "到期日不确定", "按需赎回",
     "以认购方的赎回时间为准", "以委托人的赎回时间为准", "以具体赎回日期为准", "以实际赎回",
@@ -997,7 +997,12 @@ def parse_single_date(raw: str) -> Tuple[str, str]:
     如果是非标准文本（如'随时转让'），display_date = 原文, iso_date = ''
     """
     text = clean_text(raw).replace("【", "").replace("】", "").replace("//", "/")
-    if not text or text in ("-", "--", "/", "无", "不适用"):
+    if (
+        not text
+        or text in ("-", "--", "—", "——", "－", "/", "\\", "无", "不适用", "（年月日）", "(年月日)", "年月日")
+        or re.fullmatch(r"[\-—–－/\\·.\s]+", text)
+        or re.fullmatch(r"注\d*", text)
+    ):
         return ("", "")
 
     # 匹配 YYYY年M月D日 / YYYY-M-D / YYYY.M.D / YYYY/M/D
@@ -1045,6 +1050,31 @@ def parse_single_date(raw: str) -> Tuple[str, str]:
         except ValueError:
             pass
 
+    # 匹配 DD/MM/YYYY 或 DD.MM.YYYY 格式（如青岛食品/永顺泰 Excel 导出：'28/11/2024', '11/03/2025'）
+    m5 = re.fullmatch(r"(\d{1,2})[/.\-](\d{1,2})[/.\-](20\d{2})", text)
+    if m5:
+        p1, p2, y = int(m5.group(1)), int(m5.group(2)), int(m5.group(3))
+        for mo, d in ((p2, p1), (p1, p2)):
+            if 1 <= mo <= 12 and 1 <= d <= 31:
+                try:
+                    dt = date(y, mo, d)
+                    s = dt.strftime("%Y-%m-%d")
+                    return (s, s)
+                except ValueError:
+                    pass
+
+    # 匹配偶发缺失首个分隔符的日期笔误（如南凌科技：'20263/9' -> '2026-03-09'）
+    m6 = re.fullmatch(r"(20\d{2})(\d{1,2})[/.\-](\d{1,2})日?", text)
+    if m6:
+        y, mo, d = int(m6.group(1)), int(m6.group(2)), int(m6.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            try:
+                dt = date(y, mo, d)
+                s = dt.strftime("%Y-%m-%d")
+                return (s, s)
+            except ValueError:
+                pass
+
     return (text, "")
 
 
@@ -1054,35 +1084,57 @@ def parse_date_range(raw: str) -> Tuple[str, str, str, str]:
     返回 (start_disp, end_disp, end_iso, term_raw)
     """
     text = clean_text(raw).replace("【", "").replace("】", "").replace("//", "/")
-    if not text:
+    if (
+        not text
+        or text in ("-", "--", "—", "——", "－", "/", "\\", "无", "不适用", "（年月日）", "(年月日)", "年月日")
+        or re.fullmatch(r"[\-—–－/\\·.\s]+", text)
+        or re.fullmatch(r"注\d*", text)
+    ):
         return ("", "", "", "")
     dates = re.findall(r"20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?", text)
     if len(dates) < 2:
         dates_8 = re.findall(r"(?<!\d)20\d{6}(?!\d)", text)
         if len(dates_8) >= 2:
             dates = dates_8
+    if len(dates) < 2:
+        dates_dmy = re.findall(r"(?<!\d)\d{1,2}[/.\-]\d{1,2}[/.\-]20\d{2}(?!\d)", text)
+        if len(dates_dmy) >= 2:
+            dates = dates_dmy
     if len(dates) >= 2:
-        s_disp, _ = parse_single_date(dates[0])
+        _, s_iso = parse_single_date(dates[0])
         e_disp, e_iso = parse_single_date(dates[-1])
-        return (s_disp, e_disp, e_iso, "")
+        return (s_iso, e_disp, e_iso, "")
     if len(dates) == 1:
-        # 可能是 "至2026年12月31日"（仅终止日）、"2026年8月20日至11月25日"（省略年份到期日）、"2026-11-20起随时转让" 或 "自2026年7月24日起计188天"
+        # 可能是 "至2026年12月31日"（仅终止日）、"预计到期日为2056年6月23日"、"2026年8月20日至11月25日"（省略年份到期日）、"2026-11-20起随时转让" 或 "自2026年7月24日起计188天"
         d_tok = dates[0]
+        d_disp, d_iso = parse_single_date(d_tok)
+        # 兼容紧邻期限数字粘连在日位后（如联德股份 '2024/5/83年（可转让）' -> '2024-05-08' + '3年（可转让）'）
+        if not d_iso and len(d_tok) >= 8 and d_tok[-1].isdigit() and d_tok[-2].isdigit():
+            t_disp, t_iso = parse_single_date(d_tok[:-1])
+            if t_iso:
+                d_tok = d_tok[:-1]
+                d_disp, d_iso = t_disp, t_iso
+        if not d_iso:
+            return ("", "", "", text)
         d_pos = text.find(d_tok)
         prefix = text[:d_pos].strip()
         suffix = text[d_pos + len(d_tok):].strip()
-        d_disp, d_iso = parse_single_date(d_tok)
-        if d_iso and (
-            re.search(r"(?:截至|截止至?|到期日?|终止日?|[至到\-~—–])$", prefix)
+        if (
+            re.search(r"(?:截至|截止至?|(?:预计|预期)?(?:到期|终止|赎回)日?[：:为]?|[至到\-~—–])$", prefix)
             or (
                 re.match(r"^(?:为止|止|到期|终止)", suffix)
                 and not re.search(r"[自起]$", prefix)
                 and not suffix.startswith("起")
             )
         ):
-            return ("", d_disp, d_iso, "")
-        s_disp, s_iso = d_disp, d_iso
-        rest = re.sub(r"^[自起计至到\-~—–]+", "", text.replace(d_tok, "").strip("-~—–至到起自 "))
+            return ("", d_iso, d_iso, "")
+        s_iso = d_iso
+        rest = re.sub(r"^[自起计至到\-~—–/\\]+", "", text.replace(d_tok, "").strip("-~—–至到起自 /\\"))
+        if rest and (
+            re.fullmatch(r"[\-—–－/\\·.\s]+", rest)
+            or re.fullmatch(r"[\[\(（]?注\d*[\]\)）]?", rest)
+        ):
+            rest = ""
         if rest:
             m_md = re.fullmatch(r"(\d{1,2})[月./\-](\d{1,2})日?", rest)
             if m_md and s_iso:
@@ -1092,13 +1144,13 @@ def parse_date_range(raw: str) -> Tuple[str, str, str, str]:
                         s_dt = datetime.strptime(s_iso, "%Y-%m-%d").date()
                         e_yr = s_dt.year + (1 if (e_mo, e_d) < (s_dt.month, s_dt.day) else 0)
                         e_iso = date(e_yr, e_mo, e_d).strftime("%Y-%m-%d")
-                        return (s_disp, e_iso, e_iso, "")
+                        return (s_iso, e_iso, e_iso, "")
                     except ValueError:
                         pass
             if re.fullmatch(r"\d+(?:个?(?:自然|交易|工作)?)?[天日]|\d+个?[月年]", rest):
-                return (s_disp, "", "", rest)
-            return (s_disp, rest, "", rest)
-        return (s_disp, "", "", "")
+                return (s_iso, "", "", rest)
+            return (s_iso, rest, "", rest)
+        return (s_iso, "", "", "")
     return ("", "", "", text)
 
 

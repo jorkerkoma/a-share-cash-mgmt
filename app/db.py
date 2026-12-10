@@ -1035,6 +1035,11 @@ def _build_order_sql(sort_by: str, sort_dir: str) -> str:
         return f"ORDER BY (CASE WHEN product_type IS NULL OR product_type = '' THEN 1 ELSE 0 END) ASC, product_type {d}, product_name {d}, id DESC"
     if col == "fund_source":
         return f"ORDER BY (CASE WHEN fund_source IS NULL OR fund_source = '' OR fund_source = '未注明' THEN 1 ELSE 0 END) ASC, fund_source {d}, id DESC"
+    if col in ("start_date", "end_date_iso"):
+        return (
+            f"ORDER BY (CASE WHEN {col} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' THEN 0 ELSE 1 END) ASC, "
+            f"{col} {d}, id DESC"
+        )
     return f"ORDER BY (CASE WHEN {col} IS NULL OR {col} = '' THEN 1 ELSE 0 END) ASC, {col} {d}, id DESC"
 
 

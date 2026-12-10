@@ -1683,8 +1683,8 @@ function staticMatchList(records, f) {
     }
     if (f.ann_from && (r.announce_date || '') < f.ann_from) return false;
     if (f.ann_to && (!r.announce_date || r.announce_date > f.ann_to)) return false;
-    if (f.start_from && (!r.start_date || r.start_date < f.start_from)) return false;
-    if (f.start_to && (!r.start_date || r.start_date > f.start_to)) return false;
+    if (f.start_from && (!/^\d{4}-\d{2}-\d{2}$/.test(r.start_date || '') || r.start_date < f.start_from)) return false;
+    if (f.start_to && (!/^\d{4}-\d{2}-\d{2}$/.test(r.start_date || '') || r.start_date > f.start_to)) return false;
     if (f.end_from && (!r.end_date_iso || r.end_date_iso < f.end_from)) return false;
     if (f.end_to && (!r.end_date_iso || r.end_date_iso > f.end_to)) return false;
     return true;
@@ -1704,8 +1704,8 @@ function staticSort(list, col, dir) {
       return y !== null && y !== undefined ? Number(y) : null;
     }
     if (col === 'risk_level') return RISK_LEVEL_RANK[r.risk_level] || null;
-    if (col === 'start_date') return r.start_date || null;
-    if (col === 'end_date_iso') return r.end_date_iso || null;
+    if (col === 'start_date') return (r.start_date && /^\d{4}-\d{2}-\d{2}$/.test(r.start_date)) ? r.start_date : null;
+    if (col === 'end_date_iso') return (r.end_date_iso && /^\d{4}-\d{2}-\d{2}$/.test(r.end_date_iso)) ? r.end_date_iso : null;
     if (col === 'province') return (r.province && r.province !== '未知') ? (r.province + '|' + (r.city || '')) : null;
     if (col === 'branch_name') return (r.branch_name && r.branch_name !== '未披露') ? r.branch_name : null;
     if (col === 'institution_main') return (r.institution_main && r.institution_main !== '未披露') ? r.institution_main : null;
