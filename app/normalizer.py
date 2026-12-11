@@ -403,7 +403,7 @@ def normalize_product_type(product_name: str, product_type_raw: str = "") -> str
         return "通知存款"
     if "协定存款" in combined:
         return "协定存款"
-    if "定期存款" in combined or "定存" in combined or "整存整取" in combined or "定期储蓄" in combined:
+    if "定期存款" in combined or "定存" in combined or "整存整取" in combined or "定期储蓄" in combined or "定期存单" in combined:
         return "定期存款"
     if "收益凭证" in combined or "本金保障" in combined or "质押式报价回购" in combined or "报价回购" in combined:
         return "券商收益凭证"
@@ -415,7 +415,7 @@ def normalize_product_type(product_name: str, product_type_raw: str = "") -> str
         return "信托产品"
     if "资管" in combined or "资产管理计划" in combined or "集合资产" in combined:
         return "资管计划"
-    if "存款" in combined:
+    if "存款" in combined or "存单" in combined:
         return "其他存款"
     if any(k in combined for k in ("理财", "固定收益", "保本", "浮动收益", "现金管理", "封闭式", "开放式", "净值型")):
         return "银行/机构理财"

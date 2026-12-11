@@ -143,11 +143,22 @@ def classify_title(title: str) -> Tuple[bool, str, str]:
     else:
         fund_hint = "未注明"
 
-    # 董事会《募集资金存放与实际使用情况专项报告》（跳过重复/扫描版会计师鉴证报告、券商核查意见等）
-    if "募集资金" in clean_t and "专项报告" in clean_t:
+    # 董事会《募集资金存放与实际使用情况专项报告》及深市/北交所同类《募集资金存放、管理与使用情况的公告/报告》
+    # （跳过重复/扫描版会计师鉴证/审核报告、券商核查意见、监管协议、制度等）
+    is_special_title = (
+        ("募集资金" in clean_t and "专项报告" in clean_t)
+        or (
+            "募集资金" in clean_t
+            and "存放" in clean_t
+            and "使用情况" in clean_t
+            and not any(x in clean_t for x in ("协定存款", "现金管理", "专户", "监管协议", "三方", "四方"))
+        )
+    )
+    if is_special_title:
         special_excludes = (
-            "鉴证", "核查", "审计", "独立意见", "法律意见", "决议", "摘要", "英文",
+            "鉴证", "核查", "审计", "审核报告", "会计师", "独立意见", "法律意见", "决议", "摘要", "英文",
             "更正公告", "补充公告", "对照表", "保荐", "持续督导", "财务顾问", "问询", "监管", "说明",
+            "管理办法", "管理制度", "议案", "通知",
         )
         if not any(ex in clean_t for ex in special_excludes):
             return (True, "专项报告", "闲置超募资金" if "超募" in clean_t else "闲置募集资金")

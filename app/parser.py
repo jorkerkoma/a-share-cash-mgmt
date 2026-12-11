@@ -80,18 +80,19 @@ def _t2s_finance(text: str) -> str:
 COLUMN_PATTERNS: List[Tuple[str, Tuple[str, ...]]] = [
     ("seq", ("序号", "编号")),
     ("entrusting_party", ("委托方", "认购方", "认购主体", "认购人", "购买方", "实施主体", "投资主体", "委托人", "购买主体", "子公司名称", "公司名称")),
-    ("institution", ("受托方", "受托人", "受托机构", "签约方", "签约对象", "签约机构", "签约单位", "签订单位", "签约银行", "协议方", "参与方", "发行银行", "发行主体", "发行机构", "发行方", "发行人", "合作机构", "合作方", "理财机构", "理财银行", "金融机构", "银行名称", "存款银行", "存放银行", "存放机构", "开户银行", "开户行", "存款机构", "销售机构", "代销机构", "机构名称", "资产管理人", "托管人", "管理人", "交易对手", "银行")),
+    ("institution", ("受托方", "受托人", "受托机构", "受托银行", "受托金融机构", "受托方名称", "签约方", "签约对象", "签约机构", "签约单位", "签订单位", "签约银行", "协议方", "参与方", "发行银行", "发行主体", "发行机构", "发行方", "发行人", "合作机构", "合作方", "理财机构", "理财银行", "金融机构", "银行名称", "存款银行", "存放银行", "存放机构", "开户银行", "开户行", "存款机构", "销售机构", "代销机构", "机构名称", "资产管理人", "托管人", "管理人", "交易对手", "银行")),
     ("product_name", ("产品名称", "理财产品名称", "投资产品名称", "存款产品", "产品简称", "理财品种", "购买品种", "投资品种", "现金管理产品", "名称")),
     ("risk_level", ("产品风险等级", "产品风险评级", "内部风险评级", "风险等级", "风险评级", "风险评定", "风险水平", "风险级别")),
     ("product_type", ("产品类型", "收益类型", "产品品种", "投资类型", "理财类型", "保本类型", "产品类别", "类型")),
-    ("actual_income", ("实际收益", "实际损益", "获得收益", "已获收益", "实现收益", "投资收益", "理财收益", "到期收益", "收益金额", "实际获得收益", "利息收入", "实际利息")),
-    ("unredeemed", ("逾期未收回", "未到期金额", "尚未收回", "未收回本金", "未收回金额", "期末余额")),
+    ("actual_income", ("实际收益", "实际损益", "获得收益", "已获收益", "实现收益", "投资收益", "理财收益", "到期收益", "收益金额", "实际获得收益", "利息收入", "实际利息", "利息金额", "理财利息", "存款利息", "实现利息")),
+    ("unredeemed", ("逾期未收回", "未到期金额", "尚未收回", "未收回本金", "未收回金额", "尚未归还金额", "尚未归还", "未归还金额", "未归还本金", "期末未归还", "期末余额")),
     ("redeem_amount", ("到期赎回情况本金", "赎回本金金额", "收回本金金额", "赎回金额", "收回本金", "赎回本金", "到期收回金额", "已收回本金", "收回金额")),
     ("amount", ("认购金额", "购买金额", "投资金额", "委托金额", "理财金额", "产品金额", "本金", "存款金额", "现金管理金额", "交易金额", "发生额", "金额", "规模")),
     ("actual_yield", ("实际年化", "实际收益率", "实际利率")),
     ("yield_rate", ("年化收益率", "预计年收益率", "预期年化", "预计年化", "预期收益", "预计收益", "收益率", "年收益率", "年化利率", "利率", "业绩比较基准", "基准收益")),
     ("start_date", ("起息日", "起算日", "起始日", "开始日", "起始时间", "开始时间", "委托认购日", "认购（起息）", "认购(起息)", "购买日", "认购日", "成立日", "存入日", "交易日", "买入日", "投资日期", "委托理财起始", "理财起始", "生效日", "协议生效", "计息日", "投资起始", "起息时间", "购买时间")),
-    ("end_date", ("到期日", "到息日", "终止日", "结束日", "终止时间", "到期时间", "截止日", "截止时间", "赎回日", "赎回时间", "收回日", "到账日", "委托理财终止", "投资到期")),
+    ("end_date", ("到期日", "到息日", "终止日", "结束日", "终止时间", "到期时间", "截止日", "截止时间", "截至日", "截至时间", "赎回日", "赎回时间", "收回日", "到账日", "委托理财终止", "投资到期")),
+    ("return_date", ("归还日期", "实际归还日期", "实际归还日", "实际赎回日期", "实际赎回日", "本金归还日期")),
     ("date_range", ("起止日", "起止时间", "投资期限", "理财期限", "产品期限", "持有期限", "投资期间", "理财期间", "投资期", "存续期", "存款期限", "收益计算天数", "计息天数", "投资天数", "实际理财天数", "理财天数", "期限")),
     ("fund_source", ("资金来源", "资金类型", "资金性质")),
     ("trade_dir", ("购买/赎回", "买入/赎回", "申购/赎回")),
@@ -411,14 +412,28 @@ def _map_header_columns(header_cells: List[str]) -> Dict[str, int]:
                 continue
             if field_name == "institution" and any(bad in h for bad in ("账号", "帐号", "理财产品", "结构性", "存款产品")):
                 continue
+            if (
+                field_name == "institution"
+                and h in ("签约方", "签约主体", "协议方")
+                and any(
+                    any(bk in oh for bk in ("银行", "受托", "金融机构", "合作机构"))
+                    for oi, oh in enumerate(cleaned)
+                    if oi != col_idx
+                )
+            ):
+                if "entrusting_party" not in mapping:
+                    mapping["entrusting_party"] = col_idx
+                continue
             if field_name == "amount" and (
-                any(k in h for k in ("赎回", "收回", "未到期", "逾期", "减值", "计提", "受限"))
+                any(k in h for k in ("赎回", "收回", "未到期", "逾期", "减值", "计提", "受限", "尚未归还", "未归还"))
                 or ("收益" in h and "本金" not in h)
             ):
                 continue
             if field_name == "amount" and "余额" in h and not any(
                 k in h for k in ("购买金额", "认购金额", "投资金额", "委托金额", "理财金额", "产品金额", "存入金额", "投入金额")
             ):
+                continue
+            if field_name == "end_date" and any(k in h for k in ("金额", "余额", "本金")):
                 continue
             if field_name == "is_redeemed" and ("金额" in h or "本金金额" in h or h in ("购买/赎回", "买入/赎回", "申购/赎回")):
                 continue
@@ -428,7 +443,7 @@ def _map_header_columns(header_cells: List[str]) -> Dict[str, int]:
                 continue
             if field_name == "product_type" and any(k in h for k in ("资金", "关联", "机构", "受托人", "委托人", "受托方", "委托方", "发行方", "发行人", "签约方")):
                 continue
-            if field_name == "date_range" and any(k in h for k in ("起息", "到期", "到息", "开始", "结束", "起始", "终止")):
+            if field_name == "date_range" and any(k in h for k in ("起息", "到期", "到息", "开始", "结束", "起始", "终止", "截止", "截至", "归还")):
                 continue
             if field_name == "redeem_amount" and any(k in h for k in ("逾期", "未收回", "尚未收回", "未到期", "减值")):
                 continue
@@ -457,12 +472,12 @@ def _is_header_like_row(row: List[str]) -> bool:
             return False
     # 只匹配真正的列标题关键词，避免“中国银行/保本浮动收益/自有资金/理财产品”等数据值误触发
     header_tokens = (
-        "序号", "受托方", "受托人", "受托机构", "委托方", "签约方", "签约单位", "签订单位", "协议方",
+        "序号", "受托方", "受托人", "受托机构", "受托银行", "受托金融", "委托方", "签约方", "签约单位", "签订单位", "协议方",
         "发行主体", "认购主体", "产品名称", "购买品种", "投资品种", "产品类型", "收益类型",
-        "产品金额", "投资金额", "认购金额", "购买金额", "委托金额", "理财金额", "赎回金额", "赎回本金",
+        "产品金额", "投资金额", "认购金额", "购买金额", "委托金额", "理财金额", "赎回金额", "赎回本金", "尚未归还",
         "金额（", "金额(", "预计年化", "预期年化", "年化收益率", "预计年收益率", "预计收益率",
-        "实际收益", "投资收益", "理财收益", "到期收益", "收益金额",
-        "起息日", "到期日", "到息日", "起始日", "终止日", "认购日", "成立日", "赎回日",
+        "实际收益", "投资收益", "理财收益", "到期收益", "收益金额", "利息金额",
+        "起息日", "到期日", "到息日", "起始日", "终止日", "截止日", "截至日", "归还日", "认购日", "成立日", "赎回日",
         "产品期限", "持有期限", "资金来源", "关联交易", "关联关系", "是否赎回", "本金收回情况",
         "投资方向", "风险等级", "风险评级",
     )
@@ -584,11 +599,27 @@ def _looks_like_split_data_tail(prev_row: List[str], next_row: List[str], col_ma
     next_yield = _cell(next_row, yield_idx)
     next_prod = _cell(next_row, prod_idx)
     prev_seq = _cell(prev_row, seq_idx)
+    prev_start = _cell(prev_row, start_idx)
+    prev_end = _cell(prev_row, end_idx)
+    prev_yield = _cell(prev_row, yield_idx)
 
-    _date_tail_re = re.compile(r"^(?:\d{1,2}[-./]\d{1,2}|年\d{1,2}月\d{1,2}日|月\d{1,2}日|\d{1,2}日|日|月)$")
+    _date_tail_re = re.compile(
+        r"^(?:[-./]?\d{1,2}[-./]\d{1,2}|[-./]\d{1,2}|年\d{1,2}月\d{1,2}日|\d{1,2}月\d{1,2}日|月\d{1,2}日|\d{1,2}日|日|月)$"
+    )
+    # 若新行在起息日或到期日列已自带完整日期且上一行对应列也已有完整日期，必为独立新交易（如金额写“账户日终余额”的协定/通知存款行），绝不可误拼为续行！
+    _prev_s_ok = bool(prev_start and parse_single_date(prev_start)[1])
+    _prev_e_ok = bool(prev_end and parse_single_date(prev_end)[1])
+    _next_s_ok = bool(next_start and parse_single_date(next_start)[1])
+    _next_e_ok = bool(next_end and parse_single_date(next_end)[1])
+    if (_next_s_ok and _prev_s_ok) or (_next_e_ok and _prev_e_ok):
+        return False
     has_date_tail = bool(
         (next_start and _date_tail_re.fullmatch(next_start))
         or (next_end and _date_tail_re.fullmatch(next_end))
+        or (prev_start and not _prev_s_ok and next_start and bool(parse_single_date(prev_start + next_start)[1]))
+        or (prev_end and not _prev_e_ok and next_end and bool(parse_single_date(prev_end + next_end)[1]))
+        or (prev_start and re.search(r"[/.\-月]$", prev_start) and next_start and re.fullmatch(r"\d{1,2}日?", next_start))
+        or (prev_end and re.search(r"[/.\-月]$", prev_end) and next_end and re.fullmatch(r"\d{1,2}日?", next_end))
     )
     has_inst_tail = bool(
         next_inst
@@ -600,7 +631,17 @@ def _looks_like_split_data_tail(prev_row: List[str], next_row: List[str], col_ma
             )
         )
     )
-    has_yield_tail = bool(next_yield and next_yield.startswith(("-", "－", "%", "％")))
+    has_yield_tail = bool(
+        next_yield
+        and (
+            next_yield.startswith(("-", "－", "%", "％"))
+            or (
+                prev_yield
+                and prev_yield.endswith(("-", "－", "~", "至", "/", "或"))
+                and re.match(r"^\d+(?:\.\d+)?[%％]?", next_yield)
+            )
+        )
+    )
 
     if next_has_amt:
         # 情况A：金额折算括号跨页续行（如华利集团：prev='1,100亿印尼'/'225亿印', next='盾（约4,157.01万人民币）'/'尼盾（约902.9万人民币）'）
@@ -609,12 +650,14 @@ def _looks_like_split_data_tail(prev_row: List[str], next_row: List[str], col_ma
             or (("（" in prev_amt and "）" not in prev_amt) or ("(" in prev_amt and ")" not in prev_amt))
         ):
             return True
-        # 情况B：金额末位小数被分页劈落到下一页（如江天科技：prev='2,500.0', next='0', 且伴随日期/银行续行尾缀）
+        # 情况B：金额千分位/末位小数被分页劈落到下一页（如江天科技 '2,500.0'+'0'、皓元医药 '60,000,'+'000.00'、希荻微 '3,000.'+'00'）
         if (
             prev_has_amt
-            and re.search(r"[.,]\d?$", prev_amt)
-            and re.fullmatch(r"\d{1,2}|\.\d{1,2}", next_amt)
-            and (has_date_tail or has_inst_tail or has_yield_tail)
+            and (
+                (re.search(r"[.,]\d?$", prev_amt) and re.fullmatch(r"\d{1,3}(?:,\d{3})*(?:\.\d{1,4})?|\.\d{1,4}", next_amt))
+                or (re.search(r"\d$", prev_amt) and re.fullmatch(r"[.,]\d{1,4}", next_amt))
+            )
+            and (has_date_tail or has_inst_tail or has_yield_tail or prev_amt.endswith((",", ".")) or next_amt.startswith((",", ".")))
         ):
             return True
         # 情况C：跨页劈行时整笔金额落在下一页下半截，而上一页上半截无金额数字（如奥雅股份、一心堂）
@@ -657,14 +700,62 @@ def _concat_rows(row_a: List[str], row_b: List[str]) -> List[str]:
     return out
 
 
+_SSE_META_BANNER_KEYS = (
+    "发行名称",
+    "募集资金到账时间",
+    "募集资金到账日期",
+    "本次报告期",
+    "发行类型",
+)
+
+
+def _is_sse_meta_banner_row(row: List[str]) -> bool:
+    """识别上交所 2025/2026 新版专项报告表格顶部内嵌的元信息横幅行（发行名称 / 募集资金到账时间 / 本次报告期）。"""
+    nes = [clean_text(c) for c in row if clean_text(c)]
+    if not nes or len(nes) > 4:
+        return False
+    return nes[0] in _SSE_META_BANNER_KEYS or any(
+        nes[0].startswith(k) for k in ("发行名称", "募集资金到账时间", "募集资金到账日期")
+    )
+
+
+def _strip_leading_meta_rows(rows: List[List[str]]) -> List[List[str]]:
+    """若表格顶部为 1~4 行上交所元信息横幅（发行名称/募集资金到账时间等）且紧跟真实表头行，剥离横幅行返回净表。"""
+    if len(rows) < 2:
+        return rows
+    idx = 0
+    while idx < min(4, len(rows) - 1) and _is_sse_meta_banner_row(rows[idx]):
+        idx += 1
+    if idx == 0:
+        return rows
+    rest = rows[idx:]
+    if _is_header_like_row(rest[0]) or len(_map_header_columns(rest[0])) >= 3:
+        return rest
+    if len(rest) >= 2:
+        comb = _concat_rows(rest[0], rest[1])
+        if _is_header_like_row(comb) or len(_map_header_columns(comb)) >= 4:
+            return rest
+    return rows
+
+
+def _find_effective_header_row(rows: List[List[str]]) -> List[str]:
+    """返回表格用于跨页对齐与续行判断的有效表头行（自动跳过上交所顶部 发行名称/到账时间 元信息行）。"""
+    if not rows:
+        return []
+    return _strip_leading_meta_rows(rows)[0]
+
+
 def _align_rows_to_prev_header(prev_header: List[str], tb_rows: List[List[str]]) -> Optional[List[List[str]]]:
     """
     若跨页续表因 PDF 空列导致列数略有差异（如 9 列 vs 11 列含 2 个空白列），
     但表头非空列与上一页表头完全一致，则按非空列索引映射对齐为上一页同等列数。
+    严禁对 2 单元格元信息横幅（如 ['发行名称', '2023年首次公开发行股份']）误触发列对齐截断！
     """
     if not prev_header or not tb_rows:
         return None
     prev_ne = [(i, clean_text(c)) for i, c in enumerate(prev_header) if clean_text(c)]
+    if len(prev_ne) < 3 or not _is_header_like_row(prev_header):
+        return None
     cur_ne = [(i, clean_text(c)) for i, c in enumerate(tb_rows[0]) if clean_text(c)]
     if not prev_ne or [x[1] for x in prev_ne] != [x[1] for x in cur_ne]:
         return None
@@ -697,9 +788,40 @@ def _merge_cross_page_tables(tables: List[ExtractedTable]) -> List[ExtractedTabl
         near_top = tb.y0 < 200
         no_new_section = (not tb.section_heading) or (tb.section_heading == prev.section_heading)
 
+        # 上交所新版表格页尾孤立元信息行（如仅剩1~2行 ['发行名称', '...'] 在上页底部，正文11列表头从下一页顶部开始）：
+        # 将上页表题/单位上下文透传给下页完整表，避免把11列表错并入2列残片！
+        prev_is_meta_stub = len(prev.rows) <= 2 and all(_is_sse_meta_banner_row(r) for r in prev.rows)
+        if (
+            prev_is_meta_stub
+            and adjacent_page
+            and near_top
+            and (_is_sse_meta_banner_row(tb_rows[0]) or _is_header_like_row(tb_rows[0]))
+        ):
+            if prev.context_above and (not tb.context_above or "单位" not in tb.context_above):
+                tb.context_above = f"{prev.context_above} | {tb.context_above}".strip(" |")
+            if not tb.section_heading:
+                tb.section_heading = prev.section_heading
+            merged[-1] = tb
+            continue
+
+        # 若新表自身以“发行名称 / 募集资金到账时间”开头，或表前上下文明确开启了新表题（如 募集资金现金管理明细表），
+        # 必为独立新表（绝不可与上一张 审核情况表/上一发行批次表 合并！）
+        tb_ctx_clean = clean_text(tb.context_above)
+        tb_starts_new_table = _is_sse_meta_banner_row(tb_rows[0]) or bool(
+            re.search(
+                r"(?:募集资金现金管理明细表|募集资金现金管理审核情况表|募集资金存储情况表|超募资金使用情况明细表|临时补充流动资金明细表|募集资金基本情况表)",
+                tb_ctx_clean,
+            )
+        )
+        if tb_starts_new_table:
+            merged.append(tb)
+            continue
+
+        eff_prev_hdr = _find_effective_header_row(prev.rows)
+
         # 若因幽灵空白列导致列数不同但跨页表头一致或去空列后列数一致，自动对齐列索引
         if not same_cols and adjacent_page and near_top and no_new_section:
-            aligned = _align_rows_to_prev_header(prev.rows[0], tb_rows)
+            aligned = _align_rows_to_prev_header(eff_prev_hdr, tb_rows)
             if aligned:
                 tb_rows = aligned
                 same_cols = True
@@ -712,6 +834,7 @@ def _merge_cross_page_tables(tables: List[ExtractedTable]) -> List[ExtractedTabl
                     stripped_prev = _strip_empty_columns(prev.rows)
                     if stripped_tb and stripped_prev and len(stripped_tb[0]) == len(stripped_prev[0]):
                         prev.rows = stripped_prev
+                        eff_prev_hdr = _find_effective_header_row(prev.rows)
                         tb_rows = stripped_tb
                         same_cols = True
 
@@ -733,7 +856,7 @@ def _merge_cross_page_tables(tables: List[ExtractedTable]) -> List[ExtractedTabl
 
         if same_cols and adjacent_page and near_top and no_new_section:
             first_row = tb_rows[0]
-            col_map = _map_header_columns(prev.rows[0])
+            col_map = _map_header_columns(eff_prev_hdr)
 
             # 情况1：上一页只来得及放了1行表头，下一页第0行是表头下半截
             if len(prev.rows) == 1 and _looks_like_split_header_tail(first_row):
@@ -744,7 +867,7 @@ def _merge_cross_page_tables(tables: List[ExtractedTable]) -> List[ExtractedTabl
                 continue
 
             # 情况2：下一页重复了完整表头（注意：表头后的第一行 data_rows[0] 仍可能是上一页末行被腰斩的下半截！）
-            if [clean_text(c) for c in first_row] == [clean_text(c) for c in prev.rows[0]] or _is_header_like_row(first_row):
+            if [clean_text(c) for c in first_row] == [clean_text(c) for c in eff_prev_hdr] or _is_header_like_row(first_row):
                 data_rows = tb_rows[1:]
                 if data_rows and len(prev.rows) >= 2 and _looks_like_split_data_tail(prev.rows[-1], data_rows[0], col_map):
                     prev.rows[-1] = _concat_rows(prev.rows[-1], data_rows[0])
@@ -892,6 +1015,9 @@ def _prepare_table_header_and_body(rows: List[List[str]]) -> Tuple[List[str], Li
     if not rows:
         return ([], [])
 
+    # 0. 剥离上交所 2025/2026 新版专项报告表格顶部内嵌的 1~4 行元信息横幅（发行名称 / 募集资金到账时间 / 本次报告期）
+    rows = _strip_leading_meta_rows(rows)
+
     # 1. 检测纵向跨多行（2~9行）拆分的复杂表头（如格林精密、凌霄泵业、天玑科技、曼卡龙、冠中生态、博迅生物、远航精密、合肥高科）
     first_data = -1
     scan_limit = min(10, len(rows))
@@ -985,13 +1111,14 @@ def _classify_table(
     if ("institution" not in col_map) and ("amount" not in col_map) and ("redeem_amount" not in col_map):
         return "ignore"
 
-    # 专项报告模式（《募集资金存放与实际使用情况专项报告》）：精准命中闲置募集资金现金管理明细表，跳过专户存储/募投对照/补流/置换表，不做35天窗口截断
+    # 专项报告模式（《募集资金存放与实际使用情况专项报告》）：精准命中闲置募集资金现金管理明细表，跳过专户存储/募投对照/审核情况/补流/置换表，不做35天窗口截断
     if ann_category == "专项报告":
         if any(
             bad in hdr_joined
             for bad in (
                 "账号", "帐号", "账户状态", "专户", "存放方式", "承诺投资", "累计投入",
                 "投入进度", "置换", "补充流动资金", "补流", "节余", "开户行及账号",
+                "计划进行现金管理", "董事会审议通过", "股东会审议通过", "归还募集资金", "变更后的项目", "募投项目",
             )
         ):
             return "ignore"
@@ -1803,8 +1930,14 @@ def _rows_to_records(
             seq_val = clean_text(get_cell(row, "seq"))
             amt_v = clean_text(get_cell(row, "amount") or get_cell(row, "redeem_amount"))
             prev_amt_v = clean_text(get_cell(stitched_body[-1], "amount") or get_cell(stitched_body[-1], "redeem_amount"))
+            _cur_s_iso = parse_single_date(get_cell(row, "start_date"))[1]
+            _prev_s_iso = parse_single_date(get_cell(stitched_body[-1], "start_date"))[1]
+            _cur_e_iso = parse_single_date(get_cell(row, "end_date"))[1]
+            _prev_e_iso = parse_single_date(get_cell(stitched_body[-1], "end_date"))[1]
+            _both_have_full_date = bool((_cur_s_iso and _prev_s_iso) or (_cur_e_iso and _prev_e_iso))
             is_cont = (
                 (not seq_val)
+                and (not _both_have_full_date)
                 and (
                     (
                         bool(prev_amt_v)
@@ -2102,7 +2235,10 @@ def _rows_to_records(
         if any(k in inst_raw for k in ("大型商业银行", "股份制商业银行", "及其他金融机构", "合格专业机构")):
             continue
 
-        if not prod_name and prod_type_raw:
+        if (
+            not prod_name
+            or clean_text(prod_name) in ("-", "--", "—", "——", "－", "/", "\\", "无", "不适用")
+        ) and prod_type_raw:
             prod_name = prod_type_raw
 
         start_disp, start_iso = "", ""
@@ -2216,6 +2352,28 @@ def _rows_to_records(
             if u_val is not None:
                 unredeemed_wan = u_val
 
+        return_raw = get_cell(row, "return_date")
+        return_dates_iso: List[str] = []
+        if return_raw:
+            for _dm in re.findall(r"20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?", clean_text(return_raw)):
+                _, _ri_iso = parse_single_date(_dm)
+                if _ri_iso:
+                    return_dates_iso.append(_ri_iso)
+            if not return_dates_iso:
+                _, _ri_iso = parse_single_date(return_raw)
+                if _ri_iso:
+                    return_dates_iso.append(_ri_iso)
+        return_iso = return_dates_iso[-1] if return_dates_iso else ""
+        ann_date_str = ann.get("announce_date", "")
+        has_past_return = bool(return_iso and (not ann_date_str or return_iso <= ann_date_str))
+        is_partial_return = bool(
+            unredeemed_wan is not None
+            and unredeemed_wan > 0
+            and amount_wan is not None
+            and unredeemed_wan < amount_wan * 0.99
+            and not end_iso
+        )
+
         row_not_matured = any(k in (income_raw or "") for k in ("未到期", "尚未到期", "未赎回", "尚未收回", "尚未赎回", "存续")) or any(
             k in (redeemed_flag or "") for k in ("未到期", "尚未到期", "未赎回", "否")
         )
@@ -2239,9 +2397,15 @@ def _rows_to_records(
                 if row_not_matured
                 else (parse_income_wan(income_raw, eff_inc_hdr, amount_wan, income_unit_hint) if income_raw else None)
             )
-        # 上交所 13 列进展表：未到期金额 > 0 且无实际收益（如“不适用”/“-”）必为未到期新购行
-        if unredeemed_wan is not None and unredeemed_wan > 0 and actual_income_wan is None:
-            row_not_matured = True
+        # 上交所 13 列进展表及专项报告明细表：未到期/尚未归还金额 > 0 时默认为未到期新购；
+        # 但上交所专项报告中“期末(如6/30)尚未归还、而在公告日(如8月)前已实际归还”的全额归还行，按已到期赎回处理
+        if unredeemed_wan is not None and unredeemed_wan > 0:
+            if special_report and has_past_return and not is_partial_return:
+                pass
+            elif actual_income_wan is None or (special_report and (not has_past_return or is_partial_return)):
+                row_not_matured = True
+                if special_report and end_iso and ann_date_str and end_iso > ann_date_str:
+                    actual_income_wan = None
 
         end_cutoff, start_cutoff = _history_cutoffs(ann)
         if special_report:
@@ -2253,11 +2417,15 @@ def _rows_to_records(
             if (
                 not row_not_matured
                 and (
-                    any(k in redeemed_flag for k in ("是", "已到期", "已赎回", "全部收回", "已收回", "收回", "到期"))
+                    has_past_return
+                    or any(k in redeemed_flag for k in ("是", "已到期", "已赎回", "全部收回", "已收回", "收回", "到期"))
                     or actual_income_wan is not None
                 )
             ):
                 row_rec_type = "到期赎回"
+                if not end_iso and has_past_return:
+                    end_iso = return_iso
+                    end_disp = return_iso
             else:
                 row_rec_type = "本次新购"
         elif only_recent_window:
@@ -2323,7 +2491,7 @@ def _rows_to_records(
             elif end_iso and ann_date_str and end_iso > ann_date_str:
                 is_early_redeem = False
                 ctx_all = f"{ann.get('title', '')} {table.section_heading} {table.context_above} {redeemed_flag} {trade_dir_raw} {get_cell(row, 'remark')}"
-                if _has_actual_early_redemption(ctx_all):
+                if has_past_return or _has_actual_early_redemption(ctx_all):
                     is_early_redeem = True
                 elif actual_income_wan is not None:
                     held_days = None
@@ -2414,6 +2582,8 @@ def _rows_to_records(
             inst_type, inst_main, branch_name = "其他", "沪深交易所", "未披露"
 
         prod_type_std = normalize_product_type(prod_name, prod_type_raw)
+        if not end_disp and not end_iso and not term_raw and prod_type_std in ("通知存款", "协定存款"):
+            term_raw = prod_type_std
         if special_report:
             # 专项报告二次清洗：过滤空产品名且无起止日期的汇总/专户余额行，及纯活期/利息/募投项目/补流行
             no_dates = (start_iso == "") and (end_disp in ("", "-", "--", "——", "/"))
@@ -3671,12 +3841,14 @@ def parse_pdf_announcement(
         ann = dict(ann)
         ann["fund_source_hint"] = normalize_fund_source(full_text[:1500])
 
-    # 专项报告极速预检：若全文不含任何现金管理/理财具体产品关键词，直接跳过（避免无谓的 pdfplumber 开销）
+    # 专项报告极速预检：先去空白换行（防止窄列折行“大额存\n单”漏匹配），若全文不含任何现金管理/理财线索则跳过
+    clean_full_text = clean_text(full_text)
     if is_special_report and not any(
-        k in full_text
+        k in clean_full_text
         for k in (
-            "结构性存款", "大额存单", "收益凭证", "理财产品", "通知存款", "协定存款",
-            "定期存款", "国债逆回购", "货币基金", "收益型", "银行理财", "券商理财", "现金管理产品",
+            "结构性存款", "大额存单", "定期存单", "收益凭证", "理财产品", "通知存款", "协定存款",
+            "定期存款", "国债逆回购", "货币基金", "收益型", "保本浮动", "固定收益", "银行理财", "券商理财",
+            "现金管理产品", "募集资金现金管理明细表", "受托银行", "受托金融机构",
         )
     ):
         return (company_name, "skipped", "专项报告无现金管理具体产品明细", [])
@@ -3793,8 +3965,11 @@ def parse_pdf_announcement(
 
     if is_special_report:
         if not records and any(
-            k in full_text
-            for k in ("起息日", "到期日", "认购金额", "购买金额", "委托理财金额", "受托方", "受托人", "预期年化")
+            k in clean_full_text
+            for k in (
+                "起息日", "到期日", "起始日期", "截止日期", "截至日期", "认购金额", "购买金额",
+                "委托理财金额", "受托方", "受托人", "受托银行", "受托金融机构", "预期年化", "预计年化", "现金管理明细表",
+            )
         ):
             try:
                 pb_tables = _extract_tables_pdfplumber(pdf_bytes)
