@@ -6,7 +6,14 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.config import DB_PATH
-from app.normalizer import RISK_LEVEL_ORDER, compute_maturity_status, make_fingerprint, normalize_risk_level, parse_single_date
+from app.normalizer import (
+    RISK_LEVEL_ORDER,
+    compute_holding_days,
+    compute_maturity_status,
+    make_fingerprint,
+    normalize_risk_level,
+    parse_single_date,
+)
 
 
 def init_db(db_path: Path = DB_PATH) -> None:
@@ -65,6 +72,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 end_date TEXT,
                 end_date_iso TEXT,
                 term_raw TEXT,
+                holding_days INTEGER,
                 fund_source TEXT,
                 section_title TEXT,
                 pdf_url TEXT NOT NULL,
@@ -113,7 +121,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
             CREATE INDEX IF NOT EXISTS idx_ann_date ON announcements(announce_date);
             """
         )
-        # 安全增量迁移：为旧库自动补加 province / city / risk_level 列及索引
+        # 安全增量迁移：为旧库自动补加 province / city / risk_level / holding_days 列及索引
         cols = {r[1] for r in conn.execute("PRAGMA table_info(records)").fetchall()}
         if "province" not in cols:
             conn.execute("ALTER TABLE records ADD COLUMN province TEXT DEFAULT ''")
@@ -121,9 +129,22 @@ def init_db(db_path: Path = DB_PATH) -> None:
             conn.execute("ALTER TABLE records ADD COLUMN city TEXT DEFAULT ''")
         if "risk_level" not in cols:
             conn.execute("ALTER TABLE records ADD COLUMN risk_level TEXT DEFAULT ''")
+        added_holding_days = False
+        if "holding_days" not in cols:
+            conn.execute("ALTER TABLE records ADD COLUMN holding_days INTEGER")
+            added_holding_days = True
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_province ON records(province)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_city ON records(city)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_risk_level ON records(risk_level)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_records_holding_days ON records(holding_days)")
+        if added_holding_days:
+            hd_updates = []
+            for row in conn.execute("SELECT id, start_date, end_date, end_date_iso, term_raw FROM records").fetchall():
+                days, _ = compute_holding_days(row[1], row[2], row[3], row[4])
+                if days is not None:
+                    hd_updates.append((days, row[0]))
+            if hd_updates:
+                conn.executemany("UPDATE records SET holding_days = ? WHERE id = ?", hd_updates)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_reconcile ON records(sec_code, record_type, institution_main)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_sec_amt ON records(sec_code, amount_wan)")
         if not conn.execute(
@@ -279,8 +300,13 @@ def _enrich_existing_row(conn: sqlite3.Connection, target: sqlite3.Row, rec: Dic
             updates["risk_level"] = rec["risk_level"]
 
     if updates:
+        new_start = updates.get("start_date", t_start)
         new_end_disp = updates.get("end_date", t_end_disp)
         new_end_iso = updates.get("end_date_iso", t_end_iso)
+        if "start_date" in updates or "end_date" in updates or "end_date_iso" in updates:
+            updates["holding_days"] = compute_holding_days(
+                new_start, new_end_disp, new_end_iso, target["term_raw"] or ""
+            )[0]
         if "end_date" in updates or "end_date_iso" in updates:
             updates["maturity_status"] = compute_maturity_status(
                 target["record_type"], new_end_disp, new_end_iso, target["term_raw"] or ""
@@ -475,6 +501,9 @@ def replace_announcement_records(
 
         if rec is None:
             continue
+        rec["holding_days"] = compute_holding_days(
+            rec.get("start_date"), rec.get("end_date"), rec.get("end_date_iso"), rec.get("term_raw")
+        )[0]
         if replacement_id is not None:
             conn.execute("SAVEPOINT replace_summary")
             conn.execute("DELETE FROM records WHERE id = ?", (replacement_id,))
@@ -488,7 +517,7 @@ def replace_announcement_records(
                     amount_wan, amount_raw, currency,
                     yield_rate_raw, yield_min, yield_max,
                     actual_income_wan, actual_yield_pct,
-                    start_date, end_date, end_date_iso, term_raw,
+                    start_date, end_date, end_date_iso, term_raw, holding_days,
                     fund_source, section_title, pdf_url, ann_title, parse_method, created_at
                 ) VALUES (
                     :fingerprint, :announcement_id, :sec_code, :sec_name, :company_name,
@@ -498,7 +527,7 @@ def replace_announcement_records(
                     :amount_wan, :amount_raw, :currency,
                     :yield_rate_raw, :yield_min, :yield_max,
                     :actual_income_wan, :actual_yield_pct,
-                    :start_date, :end_date, :end_date_iso, :term_raw,
+                    :start_date, :end_date, :end_date_iso, :term_raw, :holding_days,
                     :fund_source, :section_title, :pdf_url, :ann_title, :parse_method, :created_at
             )
             ON CONFLICT(fingerprint) DO NOTHING
@@ -981,6 +1010,7 @@ def build_where_clause(filters: Dict[str, Any]) -> Tuple[str, List[Any]]:
 ALLOWED_SORT_COLS = {
     "announce_date": "announce_date",
     "amount_wan": "amount_wan",
+    "holding_days": "holding_days",
     "yield_max": "COALESCE(yield_max, yield_min)",
     "yield_min": "COALESCE(yield_min, yield_max)",
     "actual_income_wan": "actual_income_wan",
@@ -1019,6 +1049,8 @@ def _build_order_sql(sort_by: str, sort_dir: str) -> str:
         return f"ORDER BY (CASE WHEN actual_income_wan IS NULL THEN 1 ELSE 0 END) ASC, actual_income_wan {d}, id DESC"
     if col == "amount_wan":
         return f"ORDER BY (CASE WHEN amount_wan IS NULL THEN 1 ELSE 0 END) ASC, amount_wan {d}, id DESC"
+    if col == "holding_days":
+        return f"ORDER BY (CASE WHEN holding_days IS NULL THEN 1 ELSE 0 END) ASC, holding_days {d}, id DESC"
     if col == "yield_max":
         expr = "COALESCE(yield_max, yield_min)"
         return f"ORDER BY (CASE WHEN {expr} IS NULL THEN 1 ELSE 0 END) ASC, {expr} {d}, id DESC"

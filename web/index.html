@@ -329,6 +329,13 @@
   .ctr { text-align: center; white-space: nowrap; }
   .nowrap { white-space: nowrap; }
   .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; display: inline-block; vertical-align: bottom; }
+  .hold-days { font-weight: 600; color: #0f172a; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .hold-days.approx { color: #475569; font-weight: 500; }
+  .m-hold-chip {
+    display: inline-block; padding: 1px 7px; border-radius: 5px;
+    background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe;
+    font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
   .yield-cell { text-align: center; max-width: 170px; overflow: hidden; }
   .yield-short { white-space: nowrap; font-weight: 700; color: var(--ink); }
   .yield-long {
@@ -780,6 +787,8 @@
       <select id="mobSortSel" style="height:30px;border:1px solid #cbd5e1;border-radius:6px;padding:0 8px;font-size:12.5px;background:#fff;" onchange="onMobileSortChange()">
         <option value="announce_date:desc">公告日期（最新优先）</option>
         <option value="amount_wan:desc">金额（从高到低）</option>
+        <option value="holding_days:desc">持有天数（从长到短）</option>
+        <option value="holding_days:asc">持有天数（从短到长）</option>
         <option value="yield_max:desc">收益率（从高到低）</option>
         <option value="actual_income_wan:desc">实际收益（从高到低）</option>
         <option value="actual_income_wan:asc">实际收益（从低到高）</option>
@@ -806,6 +815,7 @@
             <th class="sortable" title="点击排序" onclick="toggleSort('product_type')">产品名称 & 类型 <span id="sort_product_type"></span></th>
             <th class="ctr sortable" title="点击按 R1-R5 风险级别排序" onclick="toggleSort('risk_level')">风险级别 <span id="sort_risk_level"></span></th>
             <th class="num sortable" title="点击排序" onclick="toggleSort('amount_wan')">金额（万元） <span id="sort_amount_wan"></span></th>
+            <th class="ctr sortable" title="点击按持有天数排序" onclick="toggleSort('holding_days')">持有天数 <span id="sort_holding_days"></span></th>
             <th class="ctr sortable" title="点击排序" onclick="toggleSort('yield_max')">收益率区间 <span id="sort_yield_max"></span></th>
             <th class="ctr sortable" title="点击排序" onclick="toggleSort('start_date')">开始日期 <span id="sort_start_date"></span></th>
             <th class="ctr sortable" title="点击排序" onclick="toggleSort('end_date_iso')">到期日期 <span id="sort_end_date_iso"></span></th>
@@ -815,7 +825,7 @@
           </tr>
         </thead>
         <tbody id="recordsTbody">
-          <tr><td colspan="16" class="empty">正在加载数据...</td></tr>
+          <tr><td colspan="17" class="empty">正在加载数据...</td></tr>
         </tbody>
       </table>
       <div id="tableScrollSentinel" class="scroll-sentinel"></div>
@@ -1097,6 +1107,168 @@ function getBjTodayStr(offsetDays = 0) {
   return `${y}-${m}-${day}`;
 }
 
+const _HOLD_FLEX_KWS = [
+  '随时', '无固定', '开放式', '开放', '活期', 'T+0', 'T+1', 't+0', 't+1', 'T+7', 't+7',
+  '工作日可赎', '每日可赎', '可转让', '按日', '滚动', '滚存', '不定期', '通知存款',
+  '协定存款', '无期限', '永久', '长期', '视情况',
+  '随存随取', '随时支取', '通知支取', '随取随用', '随买随卖', '到期日不确定', '按需赎回',
+  '以认购方的赎回时间为准', '以委托人的赎回时间为准', '以具体赎回日期为准', '以实际赎回',
+];
+const _HOLD_NEGATED_FLEX_RE = /(?:不[可得能允许支持接受]|不得|无法|禁止|无权|非|不)\s*(?:可|能|得|允许|支持|接受)?\s*(?:提前|随时|自由|任意|按日|每日|工作日)?\s*(?:随时(?:可?赎回|可?支取|可?转让)?|可?转让|可?赎回|开放式?|滚动)|(?:封闭期内?|锁定期内?|存续期内?)\s*(?:不[可得能允许支持接受]|不得|禁止|无法)[^，,。；;）)]{0,12}/g;
+const _HOLD_FLEX_EXTRA_RE = /通知|最短|封闭|最低持有|锁定期|滚动|滚存|随时|开放|活期|无固定|不固定|结息周期|不超过|以内|以上|后可|可提前|自由|每日|T\+|t\+/;
+const _CN_TERM_NUM_MAP = { '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+
+function _cnTermToInt(s) {
+  if (!s) return null;
+  if (s === '十') return 10;
+  const hi = s.indexOf('百');
+  if (hi !== -1) {
+    const p0 = s.slice(0, hi), p1 = s.slice(hi + 1).replace(/^零+/, '');
+    const h = p0 ? (_CN_TERM_NUM_MAP[p0] || 0) : 1;
+    if (h <= 0) return null;
+    if (!p1) return h * 100;
+    const sub = _cnTermToInt(p1);
+    return sub !== null ? (h * 100 + sub) : null;
+  }
+  const ti = s.indexOf('十');
+  if (ti !== -1) {
+    const p0 = s.slice(0, ti), p1 = s.slice(ti + 1);
+    const tens = p0 ? (_CN_TERM_NUM_MAP[p0] || 0) : 1;
+    if (tens <= 0) return null;
+    const ones = p1 ? (_CN_TERM_NUM_MAP[p1] !== undefined ? _CN_TERM_NUM_MAP[p1] : -1) : 0;
+    return ones >= 0 ? (tens * 10 + ones) : null;
+  }
+  if (s.length === 1 && _CN_TERM_NUM_MAP[s] !== undefined) return _CN_TERM_NUM_MAP[s];
+  return null;
+}
+
+function _normalizeCnTerm(t) {
+  if (!t) return '';
+  return t.replace(/半年/g, '6个月').replace(/半个月/g, '15天')
+    .replace(/([一二两三四五六七八九十百零]{1,5})((?:个?(?:自然|交易|工作)?)?[天日]|个?月|年)/g, (m, g1, g2) => {
+      const val = _cnTermToInt(g1);
+      return val !== null ? `${val}${g2}` : m;
+    });
+}
+
+function parseIsoUtcMs(s) {
+  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  const y = Number(s.slice(0, 4)), mo = Number(s.slice(5, 7)), d = Number(s.slice(8, 10));
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== mo || dt.getUTCDate() !== d) return null;
+  return dt.getTime();
+}
+
+function computeHoldingDays(r) {
+  const sd = (r.start_date || '').trim();
+  const ed = (r.end_date || '').trim();
+  const ei = (r.end_date_iso || '').trim();
+  const tr = (r.term_raw || '').trim();
+
+  const ms1 = parseIsoUtcMs(sd);
+  const ms2 = parseIsoUtcMs(ei);
+  if (ms1 !== null && ms2 !== null) {
+    const diff = Math.round((ms2 - ms1) / 86400000);
+    if (diff >= 1) {
+      const isEst = ed.startsWith('约') || ed.includes('推算');
+      if (isEst) {
+        const trClean = tr.replace(/[\u3000\xa0\r\s]+/g, '');
+        const trNorm = _normalizeCnTerm(trClean);
+        const hasMonYr = /\d+\s*(?:个?月|年)/.test(trNorm);
+        return { days: diff, approx: hasMonYr, src: 'dates_est' };
+      }
+      return { days: diff, approx: false, src: 'dates' };
+    }
+  }
+
+  if (tr) {
+    const stripped = tr.replace(_HOLD_NEGATED_FLEX_RE, '');
+    if (_HOLD_FLEX_KWS.some(k => stripped.includes(k)) || _HOLD_FLEX_EXTRA_RE.test(stripped)) {
+      return { days: null, approx: false, src: '' };
+    }
+    let t = tr.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\u3000\xa0\r\s]+/g, '');
+    t = t.replace(/[\[\(（]注\d*[\]\)）]/g, '');
+    t = t.replace(/20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?/g, '');
+    t = t.replace(/20\d{2}年\d{1,2}月?/g, '');
+    t = t.replace(/20\d{2}年/g, '');
+    t = t.replace(/(^|[^\d])\d{1,2}月\d{1,2}日/g, '$1');
+    t = t.replace(/個月/g, '个月').replace(/個/g, '个');
+    t = _normalizeCnTerm(t);
+
+    let m = /^(?:约|共|预计|约计)?(\d{1,4})(?:个?(?:自然|交易|工作)?)?[天日Dd]$/.exec(t)
+      || /^(?:约|共|预计)?(\d{1,4})(?:个?(?:自然|交易|工作)?)?[天日][，,。；;（(]/.exec(t);
+    if (m) {
+      const days = Number(m[1]);
+      if (days >= 1 && days <= 3650) {
+        return { days, approx: t.startsWith('约') || t.startsWith('预计'), src: 'term_day' };
+      }
+    }
+    m = /^(?:约|共|预计)?(\d{1,3})(?:个?月|M|m)期?$/.exec(t);
+    if (m) {
+      const mos = Number(m[1]);
+      if (mos >= 1 && mos <= 120) return { days: mos * 30, approx: true, src: 'term_approx' };
+    }
+    m = /^(?:约|共|预计)?(\d{1,2})年期?$/.exec(t);
+    if (m) {
+      const yrs = Number(m[1]);
+      if (yrs >= 1 && yrs <= 10) return { days: yrs * 365, approx: true, src: 'term_approx' };
+    }
+    m = /^(?:约|共|预计)?(\d{1,2})年(\d{1,2})个?月$/.exec(t);
+    if (m) {
+      const yrs = Number(m[1]), mos = Number(m[2]);
+      if (yrs >= 1 && yrs <= 10 && mos >= 1 && mos <= 11) {
+        return { days: yrs * 365 + mos * 30, approx: true, src: 'term_approx' };
+      }
+    }
+    const tNum = t.replace(/,/g, '');
+    if (/^\d{1,4}$/.test(tNum)) {
+      const days = Number(tNum);
+      if (days >= 1 && days <= 3650 && !(days >= 2020 && days <= 2035)) {
+        return { days, approx: false, src: 'term_day' };
+      }
+    }
+  }
+  return { days: null, approx: false, src: '' };
+}
+
+function getHoldingDaysInfo(it) {
+  if (it._hdInfo) return it._hdInfo;
+  const info = computeHoldingDays(it);
+  if (info.days === null && it.holding_days !== null && it.holding_days !== undefined && Number(it.holding_days) >= 1) {
+    info.days = Number(it.holding_days);
+  }
+  it._hdInfo = info;
+  return info;
+}
+
+function formatHoldingDaysDisplay(it, todayMs = null) {
+  const info = getHoldingDaysInfo(it);
+  if (info.days === null) {
+    const hint = (it.end_date || it.term_raw || '').trim();
+    const tip = hint ? `无固定持有天数（${hint}）` : '公告未披露起止日期及明确期限';
+    return { text: '-', approx: false, days: null, tip };
+  }
+  const text = `${info.approx ? '约' : ''}${info.days}天`;
+  let tip = '';
+  if (info.src === 'dates') {
+    tip = `${it.start_date} 至 ${it.end_date_iso}（共 ${info.days} 天）`;
+    if (it.maturity_status === '存续中' && todayMs !== null) {
+      const endMs = parseIsoUtcMs(it.end_date_iso);
+      if (endMs !== null && endMs > todayMs) {
+        const rem = Math.round((endMs - todayMs) / 86400000);
+        tip = `${it.start_date} 至 ${it.end_date_iso}（共 ${info.days} 天，距到期还有 ${rem} 天）`;
+      }
+    }
+  } else if (info.src === 'dates_est') {
+    tip = `起息日 ${it.start_date}，按期限「${it.term_raw || it.end_date}」推算（${text}）`;
+  } else if (info.src === 'term_day' || info.src === 'term_approx') {
+    tip = `按原文期限「${it.term_raw}」${info.approx ? '折算' : '提取'}`;
+  } else {
+    tip = `持有 ${text}`;
+  }
+  return { text, approx: info.approx, days: info.days, tip };
+}
+
 function refreshStaticMaturity(today) {
   if (state.staticMaturityDate === today) return;
   state.staticMaturityDate = today;
@@ -1225,6 +1397,9 @@ function decodeCompactRows(payload, pdfPreFallback = '', idOffset = 0) {
         institution_raw: a.length > 24 ? dGet(a[24]) : '',
         source_parse_status: a.length > 25 ? dGet(a[25]) : '',
       };
+      const hdInfo = computeHoldingDays(obj);
+      obj.holding_days = hdInfo.days;
+      obj._hdInfo = hdInfo;
       obj._search = [
         obj.company_name, obj.sec_name, obj.sec_code, obj.province, obj.city,
         obj.institution_main, obj.branch_name, obj.institution_raw, obj.product_name
@@ -1236,6 +1411,9 @@ function decodeCompactRows(payload, pdfPreFallback = '', idOffset = 0) {
   return (payload.rows || []).map((arr, idx) => {
     const obj = { id: idOffset + idx + 1 };
     for (let i = 0; i < fields.length; i++) obj[fields[i]] = arr[i];
+    const hdInfo = computeHoldingDays(obj);
+    obj.holding_days = hdInfo.days;
+    obj._hdInfo = hdInfo;
     obj._search = [
       obj.company_name, obj.sec_name, obj.sec_code, obj.province, obj.city,
       obj.institution_main, obj.branch_name, obj.institution_raw, obj.product_name
@@ -1699,6 +1877,7 @@ function staticSort(list, col, dir) {
   const getVal = (r) => {
     if (col === 'actual_income_wan') return r.actual_income_wan !== null && r.actual_income_wan !== undefined ? Number(r.actual_income_wan) : null;
     if (col === 'amount_wan') return r.amount_wan !== null && r.amount_wan !== undefined ? Number(r.amount_wan) : null;
+    if (col === 'holding_days') return r.holding_days !== null && r.holding_days !== undefined ? Number(r.holding_days) : null;
     if (col === 'yield_max') {
       const y = r.yield_max !== null && r.yield_max !== undefined ? r.yield_max : r.yield_min;
       return y !== null && y !== undefined ? Number(y) : null;
@@ -1992,7 +2171,7 @@ function downloadFilteredXlsxClient(items) {
     ['交易类型','record_type',false], ['当前状态','maturity_status',false],
     ['机构类型','institution_type',false], ['受托机构(银行/券商)','institution_main',false], ['分支行/营业部','branch_name',false],
     ['产品名称','product_name',false], ['产品类型','product_type',false], ['风险级别','risk_level',false],
-    ['金额(万元)','amount_wan',true], ['币种','currency',false],
+    ['金额(万元)','amount_wan',true], ['币种','currency',false], ['持有天数','holding_days',true],
     ['收益率区间','yield_rate_raw',false], ['最低收益率(%)','yield_min',true], ['最高收益率(%)','yield_max',true],
     ['开始日期','start_date',false], ['到期日期','end_date',false], ['实际收益(万元)','actual_income_wan',true],
     ['资金来源','fund_source',false], ['原公告委托方','entrusting_party',false],
@@ -2287,6 +2466,7 @@ function sourceStatusBadge(item) {
 }
 
 function renderTableRowsHtml(items, startIdx = 0) {
+  const todayMs = parseIsoUtcMs(getBjTodayStr(0));
   return items.map((it, idx) => {
     const rankNum = startIdx + idx + 1;
     const shortName = it.sec_name || it.company_name || '-';
@@ -2320,6 +2500,10 @@ function renderTableRowsHtml(items, startIdx = 0) {
     const endCellHtml = endText.length > 18
       ? `<td class="yield-cell" title="${esc(endText)}"><span class="yield-long">${esc(endText)}</span></td>`
       : `<td class="ctr nowrap">${esc(endText)}</td>`;
+    const holdInfo = formatHoldingDaysDisplay(it, todayMs);
+    const holdCellHtml = holdInfo.days !== null
+      ? `<td class="ctr nowrap" title="${esc(holdInfo.tip)}"><span class="hold-days${holdInfo.approx ? ' approx' : ''}">${esc(holdInfo.text)}</span></td>`
+      : `<td class="ctr nowrap" title="${esc(holdInfo.tip)}"><span style="color:#cbd5e1;">-</span></td>`;
     const isFollowed = Boolean(it.sec_code && state.followedCodes.has(it.sec_code));
     return `<tr>
       <td class="ctr rank-col">${rankNum}</td>
@@ -2346,6 +2530,7 @@ function renderTableRowsHtml(items, startIdx = 0) {
       </td>
       <td class="ctr">${riskBadge(it.risk_level)}</td>
       <td class="num">${amtDisp}</td>
+      ${holdCellHtml}
       ${yieldCellHtml}
       <td class="ctr nowrap">${esc(it.start_date || '-')}</td>
       ${endCellHtml}
@@ -2360,6 +2545,7 @@ function renderTableRowsHtml(items, startIdx = 0) {
 }
 
 function renderMobileCardsHtml(items, startIdx = 0) {
+  const todayMs = parseIsoUtcMs(getBjTodayStr(0));
   return items.map((it, idx) => {
     const rankNum = startIdx + idx + 1;
     const prov = it.province || '';
@@ -2367,6 +2553,10 @@ function renderMobileCardsHtml(items, startIdx = 0) {
     const regionText = prov ? (city && !city.startsWith(prov) ? `${prov}·${city}` : (city || prov)) : '';
     const brText = (it.branch_name && it.branch_name !== '未披露') ? it.branch_name : '未披露';
     const dateSpan = `${it.start_date || '-'} → ${it.end_date || '-'}`;
+    const holdInfo = formatHoldingDaysDisplay(it, todayMs);
+    const holdChip = holdInfo.days !== null
+      ? `<span class="m-hold-chip" title="${esc(holdInfo.tip)}">持有 ${esc(holdInfo.text)}</span>`
+      : '';
     const incHtml = it.actual_income_wan !== null
       ? `<div class="m-kv-full"><span class="m-k">实际获得收益</span><span class="m-v" style="color:#059669;">${fmtNum(it.actual_income_wan, 2)} 万${it.currency && it.currency !== '人民币' ? esc(it.currency) : '元'}</span></div>`
       : '';
@@ -2400,7 +2590,7 @@ function renderMobileCardsHtml(items, startIdx = 0) {
         <div><span class="m-k">受托机构（${esc(it.institution_type || '机构')}）</span><span class="m-v" style="color:var(--primary);" data-filter-inst="${esc(it.institution_main)}">${esc(it.institution_main || '-')}</span></div>
         <div><span class="m-k">分支行 / 营业部</span><span class="m-v">${esc(brText)}</span></div>
         <div class="m-kv-full"><span class="m-k">产品名称（${esc(it.product_type || '理财')}）</span><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-top:2px;"><span class="m-v" style="flex:1;min-width:0;">${esc(it.product_name || '-')}</span>${riskBadge(it.risk_level)}</div></div>
-        <div class="m-kv-full"><span class="m-k">起息日 → 到期日</span><span class="m-v">${esc(dateSpan)}</span></div>
+        <div class="m-kv-full"><span class="m-k">起息日 → 到期日</span><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:1px;"><span class="m-v">${esc(dateSpan)}</span>${holdChip}</div></div>
         ${incHtml}
       </div>
       <div class="m-foot">
@@ -2489,7 +2679,7 @@ async function searchRecords(page = 1) {
       const p = getFilterParams();
       p.set('page', 1);
       p.set('page_size', pageSize);
-      document.getElementById('recordsTbody').innerHTML = '<tr><td colspan="16" class="empty">查询中...</td></tr>';
+      document.getElementById('recordsTbody').innerHTML = '<tr><td colspan="17" class="empty">查询中...</td></tr>';
       [data] = await Promise.all([fetchJson('/api/records?' + p.toString()), loadFilterOptions(false)]);
     }
     if (!Array.isArray(data?.items)) throw new Error('invalid records response');
@@ -2502,7 +2692,7 @@ async function searchRecords(page = 1) {
       } else {
         const msg = (error && error.message) ? error.message : '网络请求异常';
         const errHtml = `<div class="err-box"><div class="err-box-title">查询失败</div><div class="err-box-detail">${esc(msg)}</div><button type="button" class="btn btn-primary btn-sm" onclick="searchRecords(1)">重新查询</button></div>`;
-        document.getElementById('recordsTbody').innerHTML = `<tr><td colspan="16" class="empty">${errHtml}</td></tr>`;
+        document.getElementById('recordsTbody').innerHTML = `<tr><td colspan="17" class="empty">${errHtml}</td></tr>`;
         document.getElementById('mobileCardList').innerHTML = `<div class="empty">${errHtml}</div>`;
         showToast(`查询失败：${msg}`);
       }
@@ -2526,13 +2716,13 @@ async function searchRecords(page = 1) {
 
   if (!items.length) {
     if (state.followedOnly && state.followedCodes.size === 0) {
-      tbody.innerHTML = '<tr><td colspan="16" class="empty">您还没有关注任何上市公司，点击任意公司名称右侧的 ♡ 即可加入“已关注上市公司”</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="17" class="empty">您还没有关注任何上市公司，点击任意公司名称右侧的 ♡ 即可加入“已关注上市公司”</td></tr>';
       cardList.innerHTML = '<div class="empty">您还没有关注任何上市公司，点击任意公司名称右侧的 ♡ 即可加入关注</div>';
     } else if (state.followedOnly) {
-      tbody.innerHTML = '<tr><td colspan="16" class="empty">已关注的上市公司在当前筛选条件下暂无匹配记录，可调整下方筛选条件或点击“已关注上市公司”重置</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="17" class="empty">已关注的上市公司在当前筛选条件下暂无匹配记录，可调整下方筛选条件或点击“已关注上市公司”重置</td></tr>';
       cardList.innerHTML = '<div class="empty">已关注的上市公司在当前筛选条件下暂无匹配记录</div>';
     } else {
-      tbody.innerHTML = '<tr><td colspan="16" class="empty">没有符合筛选条件的记录，请调整筛选条件或点击“重置条件”</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="17" class="empty">没有符合筛选条件的记录，请调整筛选条件或点击“重置条件”</td></tr>';
       cardList.innerHTML = '<div class="empty">没有符合筛选条件的记录，点击“重置条件”查看全部</div>';
     }
   } else {
@@ -2673,7 +2863,7 @@ function initInfiniteScroll() {
 }
 
 function toggleSort(col) {
-  const descFirst = new Set(['amount_wan', 'yield_max', 'actual_income_wan', 'start_date', 'announce_date']);
+  const descFirst = new Set(['amount_wan', 'holding_days', 'yield_max', 'actual_income_wan', 'start_date', 'announce_date']);
   if (state.sort_by === col) state.sort_dir = state.sort_dir === 'desc' ? 'asc' : 'desc';
   else { state.sort_by = col; state.sort_dir = descFirst.has(col) ? 'desc' : 'asc'; }
   syncSortIndicators();
@@ -3019,7 +3209,7 @@ function renderBootError(error) {
     <div class="err-box-detail">原因：${esc(detail)}</div>
     <button type="button" class="btn btn-primary btn-sm" onclick="retryStaticBoot()">重新加载数据</button>
   </div>`;
-  document.getElementById('recordsTbody').innerHTML = `<tr><td colspan="16" class="empty">${box}</td></tr>`;
+  document.getElementById('recordsTbody').innerHTML = `<tr><td colspan="17" class="empty">${box}</td></tr>`;
   document.getElementById('mobileCardList').innerHTML = `<div class="empty">${box}</div>`;
   showToast(`加载失败：${detail}`);
 }
@@ -3028,7 +3218,7 @@ async function bootPlatform(forceReloadMeta = false) {
   if (IS_STATIC) {
     document.getElementById('btnOpenSync').classList.add('hidden');
   }
-  document.getElementById('recordsTbody').innerHTML = '<tr><td colspan="16" class="empty">正在连接云端并加载最新数据分片...</td></tr>';
+  document.getElementById('recordsTbody').innerHTML = '<tr><td colspan="17" class="empty">正在连接云端并加载最新数据分片...</td></tr>';
   document.getElementById('mobileCardList').innerHTML = '<div class="empty">正在连接云端并加载最新数据分片...</div>';
   try {
     if (IS_STATIC) await initStaticData(forceReloadMeta);

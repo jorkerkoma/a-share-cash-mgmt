@@ -10,6 +10,7 @@ from openpyxl.utils import get_column_letter
 
 from app.config import DB_PATH, OUTPUT_DIR
 from app.db import get_rankings, get_review_queue, query_records
+from app.normalizer import compute_holding_days
 
 _INVALID_XML_CHARACTERS = re.compile(r"[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]")
 
@@ -91,6 +92,7 @@ DETAIL_COLUMNS = [
     ("风险级别", "risk_level", 14, "center"),
     ("金额(万元)", "amount_wan", 14, "right"),
     ("币种", "currency", 8, "center"),
+    ("持有天数", "holding_days", 11, "right"),
     ("收益率区间", "yield_rate_raw", 15, "center"),
     ("最低收益率(%)", "yield_min", 13, "right"),
     ("最高收益率(%)", "yield_max", 13, "right"),
@@ -134,6 +136,13 @@ def _write_detail_sheet(ws, items: List[Dict[str, Any]]) -> None:
         is_zebra = (r_idx % 2 == 1)
         for c_idx, (_, key, _, align) in enumerate(DETAIL_COLUMNS, start=1):
             val = item.get(key)
+            if key == "holding_days" and val is None:
+                val = compute_holding_days(
+                    item.get("start_date"),
+                    item.get("end_date"),
+                    item.get("end_date_iso"),
+                    item.get("term_raw"),
+                )[0]
             cell = ws.cell(row=r_idx, column=c_idx)
             if key == "pdf_url" and val:
                 cell.value = "查看原文PDF"
@@ -145,6 +154,8 @@ def _write_detail_sheet(ws, items: List[Dict[str, Any]]) -> None:
 
             if key in ("amount_wan", "actual_income_wan") and val is not None:
                 cell.number_format = "#,##0.00"
+            elif key == "holding_days" and val is not None:
+                cell.number_format = "#,##0"
             elif key in ("yield_min", "yield_max") and val is not None:
                 cell.number_format = "0.00"
 

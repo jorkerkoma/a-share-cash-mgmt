@@ -1296,6 +1296,92 @@ def compute_maturity_status(
     return "未知"
 
 
+_HOLDING_ISO_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_HOLDING_FLEX_EXTRA_RE = re.compile(
+    r"通知|最短|封闭|最低持有|锁定期|滚动|滚存|随时|开放|活期|无固定|不固定|"
+    r"结息周期|不超过|以内|以上|后可|可提前|自由|每日|T\+|t\+"
+)
+
+
+def compute_holding_days(
+    start_date: Optional[str],
+    end_date: Optional[str],
+    end_date_iso: Optional[str],
+    term_raw: Optional[str] = "",
+) -> Tuple[Optional[int], bool]:
+    """
+    计算理财产品持有天数，返回 (holding_days, is_approx)：
+      1. 起息日与标准到期日均完整且 end_date_iso > start_date 时，按精确日历日差计算；
+      2. 缺失任一日期（或日期差 <= 0）时，从原文期限 term_raw 解析明确固定期限（排除通知存款/最短持有/开放式等无固定期限条款）。
+    """
+    sd = (start_date or "").strip()
+    ed = (end_date or "").strip()
+    ei = (end_date_iso or "").strip()
+    tr = (term_raw or "").strip()
+
+    if _HOLDING_ISO_RE.match(sd) and _HOLDING_ISO_RE.match(ei):
+        try:
+            d1 = date.fromisoformat(sd)
+            d2 = date.fromisoformat(ei)
+            diff = (d2 - d1).days
+            if diff >= 1:
+                is_est = ed.startswith("约") or ("推算" in ed)
+                if is_est:
+                    tr_norm = _normalize_cn_term(clean_text(tr))
+                    has_mon_yr = bool(re.search(r"\d+\s*(?:个?月|年)", tr_norm))
+                    return (diff, has_mon_yr)
+                return (diff, False)
+        except ValueError:
+            pass
+
+    if tr:
+        tr_stripped = _NEGATED_FLEX_RE.sub("", tr)
+        if _has_flexible_clause(tr) or _HOLDING_FLEX_EXTRA_RE.search(tr_stripped):
+            return (None, False)
+        t = clean_text(tr)
+        t = re.sub(r"[\[\(（]注\d*[\]\)）]", "", t)
+        t = re.sub(r"20\d{2}[年./\-]\d{1,2}[月./\-]\d{1,2}日?", "", t)
+        t = re.sub(r"20\d{2}年\d{1,2}月?", "", t)
+        t = re.sub(r"20\d{2}年", "", t)
+        t = re.sub(r"(?<!\d)\d{1,2}月\d{1,2}日", "", t)
+        t = t.replace("個月", "个月").replace("個", "个")
+        t = _normalize_cn_term(t)
+
+        m_d = re.fullmatch(r"(?:约|共|预计|约计)?(\d{1,4})(?:个?(?:自然|交易|工作)?)?[天日Dd]", t)
+        if not m_d:
+            m_d = re.match(r"^(?:约|共|预计)?(\d{1,4})(?:个?(?:自然|交易|工作)?)?[天日][，,。；;（(]", t)
+        if m_d:
+            days = int(m_d.group(1))
+            if 1 <= days <= 3650:
+                return (days, t.startswith(("约", "预计")))
+
+        m_m = re.fullmatch(r"(?:约|共|预计)?(\d{1,3})(?:个?月|M|m)期?", t)
+        if m_m:
+            mos = int(m_m.group(1))
+            if 1 <= mos <= 120:
+                return (mos * 30, True)
+
+        m_y = re.fullmatch(r"(?:约|共|预计)?(\d{1,2})年期?", t)
+        if m_y:
+            yrs = int(m_y.group(1))
+            if 1 <= yrs <= 10:
+                return (yrs * 365, True)
+
+        m_ym = re.fullmatch(r"(?:约|共|预计)?(\d{1,2})年(\d{1,2})个?月", t)
+        if m_ym:
+            yrs, mos = int(m_ym.group(1)), int(m_ym.group(2))
+            if 1 <= yrs <= 10 and 1 <= mos <= 11:
+                return (yrs * 365 + mos * 30, True)
+
+        t_num = t.replace(",", "")
+        if re.fullmatch(r"\d{1,4}", t_num):
+            days = int(t_num)
+            if 1 <= days <= 3650 and not (2020 <= days <= 2035):
+                return (days, False)
+
+    return (None, False)
+
+
 def normalize_fund_source(raw: str, fallback_hint: str = "") -> str:
     text = f"{raw or ''}"
     for src in (text, fallback_hint or ""):
