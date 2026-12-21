@@ -679,7 +679,7 @@
     <div class="kpi kpi-green" onclick="applyQuickStatus('存续中')">
       <div class="kpi-label"><span>存续中（未到期）</span><span>点击筛选</span></div>
       <div class="kpi-val" id="kpiActive">-</div>
-      <div class="kpi-sub" id="kpiActiveSub">含随时可转/赎：-</div>
+      <div class="kpi-sub" id="kpiActiveSub">随时可转/赎 - · 缺到期日 -</div>
     </div>
     <div class="kpi kpi-red" onclick="applyQuickStatus('已到期合集')">
       <div class="kpi-label"><span>已到期（含到期赎回）</span><span>点击筛选</span></div>
@@ -691,10 +691,10 @@
       <div class="kpi-val" id="kpiExp30">-</div>
       <div class="kpi-sub" id="kpiExp30Sub">到期规模：-</div>
     </div>
-    <div class="kpi kpi-slate" onclick="switchTab('review')">
+    <div class="kpi kpi-slate" id="kpiReviewCard" onclick="switchTab('review')" title="">
       <div>
         <div class="kpi-label"><span>待人工复核公告</span><span>点击核对</span></div>
-        <div class="kpi-sub" id="kpiReviewSub">已扫描公告：-</div>
+        <div class="kpi-sub" id="kpiReviewSub">含明细 - · 额度/非明细过滤 -</div>
       </div>
       <div class="kpi-val" id="kpiReview">-</div>
     </div>
@@ -716,6 +716,7 @@
         <span style="font-size:12px;color:var(--muted);font-weight:600;">快捷视图：</span>
         <button class="pill pill-follow" data-quick="followed" id="pillFollowed" onclick="setQuickPreset('followed')">♥ 已关注上市公司 <span class="follow-cnt" id="followedCountBadge">0</span></button>
         <button class="pill active" data-quick="all" onclick="setQuickPreset('all')">全部明细</button>
+        <button class="pill" data-quick="own" onclick="setQuickPreset('own')">自有资金(含混合)</button>
         <button class="pill" data-quick="active" onclick="setQuickPreset('active')">存续中</button>
         <button class="pill" data-quick="matured" onclick="setQuickPreset('matured')">已到期(含赎回)</button>
         <button class="pill pill-warn" data-quick="exp30" onclick="setQuickPreset('exp30')">未来30天到期</button>
@@ -813,7 +814,14 @@
           <div class="field span-2">
             <label>资金来源</label>
             <select id="f_fund" onchange="searchRecords(1)">
-              <option value="">募集 + 自有资金</option>
+              <option value="">全部资金来源</option>
+              <option value="__OWN_ALL__">自有资金（含混合）</option>
+              <option value="自有资金">仅自有资金</option>
+              <option value="__RAISE_ALL__">募集资金（含超募）</option>
+              <option value="募集资金">仅募集资金</option>
+              <option value="超募资金">仅超募资金</option>
+              <option value="募集与自有混合">募集与自有混合</option>
+              <option value="未注明">未注明</option>
             </select>
           </div>
           <div class="field span-2">
@@ -851,6 +859,7 @@
               <option value="已提前收回">已提前收回（后续公告提前赎回/转让）</option>
               <option value="已到期赎回">已到期赎回</option>
               <option value="随时可转让/赎回">随时可转让/赎回</option>
+              <option value="未知">未知（原公告缺到期日）</option>
               <option value="即将30天到期">未来30天即将到期</option>
               <option value="即将7天到期">未来7天即将到期</option>
             </select>
@@ -877,7 +886,7 @@
       <div class="filter-footer">
         <div class="summary-strip">
           <span>匹配：<b id="sumCount">0</b> 笔</span>
-          <span>合计：<b id="sumAmtYi">0</b> 亿元 <span style="color:var(--muted);font-size:11.5px;">(<span id="sumAmt">0</span>万)</span></span>
+          <span id="sumAmtWrap" title="默认口径为新购与赎回累计发生流量（含短期限滚动续作，非当前在手余额）；查看存续规模请点击上方「存续中」。仅汇总人民币，不含未折算外币。"><span id="sumAmtLabel">累计流量(新购+赎回·仅RMB)</span>：<b id="sumAmtYi">0</b> 亿元 <span style="color:var(--muted);font-size:11.5px;">(<span id="sumAmt">0</span>万)</span><span id="sumForeignWrap" class="hidden" style="margin-left:6px;padding:1px 6px;border-radius:4px;background:#f1f5f9;color:#475569;font-size:11px;font-weight:500;"></span></span>
           <span>公司：<b id="sumComp">0</b> 家</span>
           <span>机构：<b id="sumInst">0</b> 家</span>
           <span>均收益上限：<b id="sumYld">-</b></span>
@@ -1155,12 +1164,12 @@
         <option value="银行理财子">仅银行理财子</option>
         <option value="信托">仅信托</option>
       </select>
-      <span style="color:var(--muted);font-size:12px;">点击任意银行、券商或分行名称，直接跳到总表看大单</span>
+      <span style="color:var(--muted);font-size:12px;">口径说明：以下金额均为公告明细累计发生流量（含短期限滚动续作，非在手存续余额），仅统计人民币、不含美元/港币等外币；点击任意机构或分行可下钻总表。</span>
     </div>
 
     <div class="rank-grid">
       <div class="panel">
-        <h3 style="margin:0 0 10px;font-size:15px;">银行 / 券商吸金排行榜（人民币口径）</h3>
+        <h3 style="margin:0 0 10px;font-size:15px;">银行 / 券商吸金排行榜（累计流量 · 仅人民币）</h3>
         <div class="table-wrap" style="max-height:58vh;">
           <table>
             <thead>
@@ -1168,7 +1177,7 @@
                 <th class="ctr">#</th>
                 <th>主机构名称</th>
                 <th class="ctr">类型</th>
-                <th class="num">总金额（万元）</th>
+                <th class="num" title="含滚动续作的累计发生流量，仅人民币">累计流量（万元）</th>
                 <th class="num">笔数</th>
                 <th class="num">上市公司</th>
                 <th class="num">平均收益</th>
@@ -1181,13 +1190,13 @@
 
       <div style="display:flex;flex-direction:column;gap:14px;">
         <div class="panel">
-          <h3 style="margin:0 0 10px;font-size:15px;">产品类型分布 & 平均收益对比</h3>
+          <h3 style="margin:0 0 10px;font-size:15px;">产品类型分布 & 平均收益对比（仅人民币）</h3>
           <div class="table-wrap" style="max-height:260px;">
             <table>
               <thead>
                 <tr>
                   <th>产品类型</th>
-                  <th class="num">总金额（万元）</th>
+                  <th class="num">累计流量（万元）</th>
                   <th class="num">笔数</th>
                   <th class="num">均下限%</th>
                   <th class="num">均上限%</th>
@@ -1199,13 +1208,13 @@
         </div>
 
         <div class="panel">
-          <h3 style="margin:0 0 10px;font-size:15px;">活跃分支行 / 营业部排行</h3>
+          <h3 style="margin:0 0 10px;font-size:15px;">活跃分支行 / 营业部排行（累计流量 · 仅人民币）</h3>
           <div class="table-wrap" style="max-height:280px;">
             <table>
               <thead>
                 <tr>
                   <th>主机构 & 分支行</th>
-                  <th class="num">总金额（万元）</th>
+                  <th class="num">累计流量（万元）</th>
                   <th class="num">笔数</th>
                   <th class="num">客户数</th>
                 </tr>
@@ -1221,12 +1230,15 @@
   <!-- TAB 3: COMPANIES -->
   <div id="view-companies" class="hidden">
     <div class="panel">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
-        <h3 style="margin:0;font-size:15px;">上市公司现金管理采购排行榜（Top 100）</h3>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:8px;">
+        <div>
+          <h3 style="margin:0;font-size:15px;">上市公司现金管理采购排行榜（Top 100 · 累计发生流量）</h3>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;">口径说明：统计区间内累计发生额（含 7天/1月/3月 滚动续作，非单日存续余额），仅汇总人民币、不含美元/港币等外币。</div>
+        </div>
         <select id="comp_rec_type" style="height:30px;border:1px solid #cbd5e1;border-radius:6px;padding:0 10px;" onchange="loadCompanyRankings()">
           <option value="本次新购" selected>仅本次新购</option>
           <option value="到期赎回">仅到期赎回</option>
-          <option value="全部">全部记录</option>
+          <option value="全部">新购 + 赎回全部</option>
         </select>
       </div>
       <div class="table-wrap" style="max-height:66vh;">
@@ -1238,7 +1250,7 @@
               <th class="ctr">代码</th>
               <th class="ctr">所在省市</th>
               <th class="ctr">市场</th>
-              <th class="num">总金额（万元）</th>
+              <th class="num" title="含滚动续作的累计发生流量，仅人民币">累计流量（万元）</th>
               <th class="num">折合（亿元）</th>
               <th class="num">笔数</th>
               <th class="num">机构数</th>
@@ -1257,7 +1269,7 @@
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
         <div>
           <h3 style="margin:0;font-size:15px;">待人工复核公告清单</h3>
-          <div style="font-size:12px;color:var(--muted);margin-top:2px;">极少数无框表格、扫描件或特殊排版公告，点击右侧链接可直接在线打开巨潮原文 PDF 核对。</div>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;" id="reviewScanBreakdown">极少数无框表格、扫描件或特殊排版公告，点击右侧链接可直接在线打开巨潮原文 PDF 核对。</div>
         </div>
         <button class="btn btn-outline btn-sm" onclick="loadReview(1)">刷新清单</button>
       </div>
@@ -2135,7 +2147,16 @@ function staticMatchList(records, f) {
     if (f.institution_main && r.institution_main !== f.institution_main) return false;
     if (f.product_type && r.product_type !== f.product_type) return false;
     if (f.risk_level && (r.risk_level || '未披露') !== f.risk_level) return false;
-    if (f.fund_source && r.fund_source !== f.fund_source) return false;
+    if (f.fund_source) {
+      const fs = r.fund_source || '未注明';
+      if (f.fund_source === '__OWN_ALL__') {
+        if (fs !== '自有资金' && fs !== '募集与自有混合') return false;
+      } else if (f.fund_source === '__RAISE_ALL__') {
+        if (fs !== '募集资金' && fs !== '超募资金' && fs !== '募集与自有混合') return false;
+      } else if (fs !== f.fund_source) {
+        return false;
+      }
+    }
     if (f.branch_name) {
       if (f.branch_name === '__HAS_BRANCH__') {
         if (!r.branch_name || r.branch_name === '未披露') return false;
@@ -2227,11 +2248,12 @@ function staticOverview() {
   const todayStr = getBjTodayStr(0);
   refreshStaticMaturity(todayStr);
   const plus30 = getBjTodayStr(30);
-  let buy=0, redeem=0, active=0, matured=0, flex=0, exp30=0, exp30Amt=0, buyAmt=0;
+  let buy=0, redeem=0, active=0, matured=0, flex=0, unk=0, exp30=0, exp30Amt=0, buyAmt=0, foreignCnt=0;
   let minD = '9999-99-99', maxD = '';
   const comps = new Set(), insts = new Set();
   for (const r of recs) {
     const isRmb = !r.currency || r.currency === '人民币';
+    if (!isRmb) foreignCnt++;
     if (r.sec_code) comps.add(r.sec_code);
     if (disclosedInstitution(r)) insts.add(disclosedInstitution(r));
     if (r.announce_date && r.announce_date < minD) minD = r.announce_date;
@@ -2239,8 +2261,9 @@ function staticOverview() {
     if (r.record_type === '本次新购') { buy++; if (isRmb && r.amount_wan) buyAmt += r.amount_wan; }
     if (r.record_type === '到期赎回') redeem++;
     if (r.maturity_status === '存续中') active++;
-    if (r.maturity_status === '已到期' || r.maturity_status === '已提前收回' || r.maturity_status === '已到期赎回') matured++;
-    if (r.maturity_status === '随时可转让/赎回') flex++;
+    else if (r.maturity_status === '已到期' || r.maturity_status === '已提前收回' || r.maturity_status === '已到期赎回') matured++;
+    else if (r.maturity_status === '随时可转让/赎回') flex++;
+    else unk++;
     if (r.record_type === '本次新购' && r.maturity_status === '存续中' && r.end_date_iso >= todayStr && r.end_date_iso <= plus30) {
       exp30++;
       if (isRmb && r.amount_wan) exp30Amt += r.amount_wan;
@@ -2250,6 +2273,7 @@ function staticOverview() {
     records: {
       total_records: recs.length, buy_records: buy, redeem_records: redeem,
       active_records: active, matured_records: matured, flexible_records: flex,
+      unknown_records: unk, foreign_currency_records: foreignCnt,
       expiring_30d_count: exp30, expiring_30d_amount_wan: exp30Amt,
       total_buy_amount_wan: buyAmt, unique_companies: comps.size, unique_institutions: insts.size,
       min_date: minD === '9999-99-99' ? '' : minD, max_date: maxD,
@@ -2323,19 +2347,32 @@ function staticQueryRecords(f, sortBy, sortDir, page, pageSize) {
   const matched = staticMatchList(state.staticRecords, f);
   const sorted = staticSort(matched, sortBy, sortDir);
   state.lastFilteredStatic = sorted;
-  let amt = 0, ySum = 0, yCnt = 0;
+  let amt = 0, ySum = 0, yCnt = 0, foreignCnt = 0;
+  const foreignMap = new Map();
   const comps = new Set(), insts = new Set();
   for (const r of sorted) {
-    if ((!r.currency || r.currency === '人民币') && r.amount_wan) amt += r.amount_wan;
+    const isRmb = !r.currency || r.currency === '人民币';
+    if (isRmb) {
+      if (r.amount_wan) amt += r.amount_wan;
+    } else {
+      foreignCnt++;
+      foreignMap.set(r.currency, (foreignMap.get(r.currency) || 0) + 1);
+    }
     if (r.sec_code) comps.add(r.sec_code);
     if (disclosedInstitution(r)) insts.add(disclosedInstitution(r));
     const y = r.yield_max !== null ? r.yield_max : r.yield_min;
     if (y !== null) { ySum += y; yCnt++; }
   }
+  const foreignBreakdown = Array.from(foreignMap.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => `${k} ${v}笔`)
+    .join(' · ');
   const start = (page - 1) * pageSize;
   return {
     total: sorted.length,
     total_amount_wan: Math.round(amt * 100) / 100,
+    foreign_count: foreignCnt,
+    foreign_breakdown: foreignBreakdown,
     unique_companies: comps.size,
     unique_institutions: insts.size,
     avg_yield_max: yCnt ? Math.round((ySum / yCnt) * 100) / 100 : null,
@@ -2604,22 +2641,38 @@ async function loadOverview() {
   const r = res.records || {};
   const a = res.announcements || {};
   document.getElementById('kpiTotal').textContent = fmtInt(r.total_records);
-  document.getElementById('kpiTotalSub').textContent = `${fmtInt(r.unique_companies)} 家公司 · ${fmtInt(r.unique_institutions)} 家机构`;
+  const fNote = (r.foreign_currency_records || 0) > 0 ? ` · 含外币 ${fmtInt(r.foreign_currency_records)} 笔` : '';
+  document.getElementById('kpiTotalSub').textContent = `${fmtInt(r.unique_companies)} 家公司 · ${fmtInt(r.unique_institutions)} 家机构${fNote}`;
   document.getElementById('kpiActive').textContent = fmtInt(r.active_records);
-  document.getElementById('kpiActiveSub').textContent = `随时可转/赎 ${fmtInt(r.flexible_records)} 笔`;
+  const unkCnt = r.unknown_records !== undefined
+    ? r.unknown_records
+    : Math.max(0, (r.total_records || 0) - (r.active_records || 0) - (r.flexible_records || 0) - (r.matured_records || 0));
+  document.getElementById('kpiActiveSub').innerHTML =
+    `随时可转/赎 ${fmtInt(r.flexible_records)} 笔 · <span style="text-decoration:underline;cursor:pointer;" title="原公告未披露明确到期日或期限，点击筛选核查" onclick="event.stopPropagation();applyQuickStatus('未知')">缺到期日 ${fmtInt(unkCnt)} 笔</span>`;
   document.getElementById('kpiMatured').textContent = fmtInt(r.matured_records);
-  document.getElementById('kpiMaturedSub').textContent = `赎回 ${fmtInt(r.redeem_records)} 笔 · 新购 ${fmtNum((r.total_buy_amount_wan||0)/10000, 1)} 亿`;
+  document.getElementById('kpiMaturedSub').textContent = `赎回 ${fmtInt(r.redeem_records)} 笔 · 新购流量 ${fmtNum((r.total_buy_amount_wan||0)/10000, 1)} 亿`;
+  document.getElementById('kpiMaturedSub').title = '新购累计发生流量（含滚动续作，仅人民币），非当前在手余额';
   document.getElementById('kpiExp30').textContent = fmtInt(r.expiring_30d_count);
-  document.getElementById('kpiExp30Sub').textContent = `30天到期 ${fmtNum((r.expiring_30d_amount_wan||0)/10000, 2)} 亿元`;
+  document.getElementById('kpiExp30Sub').textContent = `30天到期 ${fmtNum((r.expiring_30d_amount_wan||0)/10000, 2)} 亿元(仅RMB)`;
   const revCount = (a.needs_review_announcements || 0) + (a.error_announcements || 0);
+  const nonDetailCnt = (a.quota_only_announcements || 0) + (a.skipped_announcements || 0);
   document.getElementById('kpiReview').textContent = fmtInt(revCount);
-  document.getElementById('kpiReviewSub').textContent = `已扫描 ${fmtInt(a.total_announcements)} 份 · 成功解析 ${fmtInt(a.parsed_announcements)} 份`;
+  document.getElementById('kpiReviewSub').textContent = `含明细 ${fmtInt(a.parsed_announcements)} · 额度/过滤 ${fmtInt(nonDetailCnt)} 份`;
+  const scanTip = `共扫描 ${fmtInt(a.total_announcements)} 份公告 = 含逐笔明细 ${fmtInt(a.parsed_announcements)} 份 + 仅额度授权 ${fmtInt(a.quota_only_announcements || 0)} 份 + 非明细/无交易预过滤 ${fmtInt(a.skipped_announcements || 0)} 份 + 待人工复核 ${fmtInt(revCount)} 份`;
+  const revCard = document.getElementById('kpiReviewCard');
+  if (revCard) revCard.title = scanTip;
+  const revBreak = document.getElementById('reviewScanBreakdown');
+  if (revBreak && a.total_announcements) {
+    revBreak.textContent = `${scanTip}。以下清单仅列极少数扫描件/无框表格等无法自动结构化的公告，可直接打开原文 PDF 核对。`;
+  }
   document.getElementById('badgeRecords').textContent = fmtInt(r.total_records);
   document.getElementById('badgeReview').textContent = fmtInt(revCount);
-  const ps = (state.staticMeta && state.staticMeta.prospect_summary) || state.prospectSummary;
-  if (ps && document.getElementById('badgeProspects')) {
+  const ps = res.prospect_summary || (state.staticMeta && state.staticMeta.prospect_summary) || state.prospectSummary;
+  const pBadge = document.getElementById('badgeProspects');
+  if (ps && pBadge) {
     const cnt = ps.sa_cnt !== undefined ? ps.sa_cnt : (ps.total || 0);
-    document.getElementById('badgeProspects').textContent = fmtInt(cnt);
+    pBadge.textContent = fmtInt(cnt);
+    pBadge.title = `已评 ${fmtInt(ps.total || 0)} 家 A 股公司 · S+A 重点拓客池 ${fmtInt(cnt)} 家`;
   }
   if (r.min_date && r.max_date) {
     document.getElementById('subtitleText').textContent =
@@ -2646,8 +2699,24 @@ async function loadFilterOptions(initSelects = true) {
 
     const fundSel = document.getElementById('f_fund');
     const curFund = fundSel.value;
-    fundSel.innerHTML = '<option value="">募集 + 自有资金</option>' +
-      (data.fund_sources || []).map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join('');
+    const availFs = new Set(data.fund_sources || []);
+    const fundOpts = [
+      ['', '全部资金来源'],
+      ['__OWN_ALL__', '自有资金（含混合）'],
+      ['自有资金', '仅自有资金'],
+      ['__RAISE_ALL__', '募集资金（含超募）'],
+      ['募集资金', '仅募集资金'],
+      ['超募资金', '仅超募资金'],
+      ['募集与自有混合', '募集与自有混合'],
+      ['未注明', '未注明'],
+    ];
+    // 兼容任意库内存在的额外值（正常归一化后不会出现）
+    for (const x of (data.fund_sources || [])) {
+      if (!fundOpts.some(o => o[0] === x)) fundOpts.push([x, x]);
+    }
+    fundSel.innerHTML = fundOpts
+      .filter(([v]) => !v || v.startsWith('__') || availFs.size === 0 || availFs.has(v))
+      .map(([v, lbl]) => `<option value="${esc(v)}">${esc(lbl)}</option>`).join('');
     fundSel.value = curFund;
   }
 
@@ -3017,6 +3086,31 @@ async function searchRecords(page = 1) {
   document.getElementById('sumCount').textContent = fmtInt(data.total);
   document.getElementById('sumAmt').textContent = fmtNum(data.total_amount_wan, 2);
   document.getElementById('sumAmtYi').textContent = fmtNum((data.total_amount_wan || 0) / 10000, 2);
+  const curSt = (document.getElementById('f_status').value || '').trim();
+  const curRt = (document.getElementById('f_rec_type').value || '').trim();
+  const amtLblEl = document.getElementById('sumAmtLabel');
+  if (amtLblEl) {
+    if (curSt === '存续中' || curSt === '即将30天到期' || curSt === '即将7天到期') {
+      amtLblEl.textContent = '存续规模(仅RMB)';
+    } else if (curRt === '本次新购') {
+      amtLblEl.textContent = '新购累计流量(仅RMB)';
+    } else if (curRt === '到期赎回') {
+      amtLblEl.textContent = '赎回累计流量(仅RMB)';
+    } else {
+      amtLblEl.textContent = '累计流量(新购+赎回·仅RMB)';
+    }
+  }
+  const fWrap = document.getElementById('sumForeignWrap');
+  if (fWrap) {
+    const fCnt = data.foreign_count || 0;
+    if (fCnt > 0) {
+      fWrap.textContent = `另含 ${fmtInt(fCnt)} 笔外币未折算`;
+      fWrap.title = data.foreign_breakdown ? `未折算外币明细：${data.foreign_breakdown}` : '外币记录不计入人民币金额合计';
+      fWrap.classList.remove('hidden');
+    } else {
+      fWrap.classList.add('hidden');
+    }
+  }
   document.getElementById('sumComp').textContent = fmtInt(data.unique_companies);
   document.getElementById('sumInst').textContent = fmtInt(data.unique_institutions);
   document.getElementById('sumYld').textContent = data.avg_yield_max !== null ? data.avg_yield_max.toFixed(2) + '%' : '-';
@@ -3241,6 +3335,7 @@ function setQuickPreset(key) {
   const el = document.querySelector(`#view-records .pill[data-quick="${key}"]`);
   if (el) el.classList.add('active');
   if (key === 'followed') state.followedOnly = true;
+  else if (key === 'own') document.getElementById('f_fund').value = '__OWN_ALL__';
   else if (key === 'active') document.getElementById('f_status').value = '存续中';
   else if (key === 'matured') document.getElementById('f_status').value = '已到期合集';
   else if (key === 'exp30') {
@@ -3650,7 +3745,7 @@ function renderProspectMobileHtml(items, startIdx) {
         <div><span class="m-k">60天自有到期</span><span class="m-v" style="color:${it.expiring_60d_cnt > 0 ? '#b45309' : 'var(--muted)'};">${it.expiring_60d_cnt > 0 ? `${it.expiring_60d_cnt}笔 (${fmtNum(it.expiring_60d_wan, 0)}万)` : '无'}</span></div>
         <div class="m-kv-full">
           <span class="p-chip ${ (it.behavior_tag || '').includes('逐利下沉') ? 'pc-down' : 'pc-cow' }">${esc(it.behavior_tag || '')}</span>
-          ${it.credit_status && it.credit_status !== '未核验' ? `<span class="p-chip ${it.credit_status === '仅小银行授信(需核实)' ? 'pc-cred-warn' : 'pc-cred-ok'}">${esc(it.credit_status)}</span>` : ''}
+          ${it.credit_status && it.credit_status !== '未核验' ? `<span class="p-chip ${it.credit_status === '仅小银行授信(需核实)' ? 'pc-cred-warn' : ((it.credit_status === '有大行/股份行授信' || it.credit_status === '零有息负债') ? 'pc-cred-ok' : 'pc-soe')}">${esc(it.credit_status)}</span>` : ''}
           ${rFlags}
         </div>
         ${pitch0 ? `<div class="m-kv-full" style="font-size:11.5px;color:#1e3a8a;line-height:1.4;">${esc(pitch0)}</div>` : ''}

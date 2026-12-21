@@ -133,13 +133,13 @@ def classify_title(title: str) -> Tuple[bool, str, str]:
     has_raise = any(k in clean_t for k in ("募集资金", "超募资金", "募资"))
     has_own = any(k in clean_t for k in ("自有资金", "自筹资金"))
     if has_raise and has_own:
-        fund_hint = "募集+自有资金"
+        fund_hint = "募集与自有混合"
     elif "超募资金" in clean_t:
-        fund_hint = "闲置超募资金"
+        fund_hint = "超募资金"
     elif has_raise:
-        fund_hint = "闲置募集资金"
+        fund_hint = "募集资金"
     elif has_own:
-        fund_hint = "闲置自有资金"
+        fund_hint = "自有资金"
     else:
         fund_hint = "未注明"
 
@@ -165,7 +165,7 @@ def classify_title(title: str) -> Tuple[bool, str, str]:
             "自查整改", "整改报告", "证券股份", "证券有限", "证券有限责任",
         )
         if not any(ex in clean_t for ex in special_excludes):
-            return (True, "专项报告", "闲置超募资金" if "超募" in clean_t else "闲置募集资金")
+            return (True, "专项报告", "超募资金" if "超募" in clean_t else "募集资金")
         return (False, "非交易过滤", fund_hint)
 
     # 必须和理财/现金管理相关（防止搜到无关公告）

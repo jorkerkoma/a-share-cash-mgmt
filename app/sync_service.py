@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 from app.cninfo_client import create_cninfo_session, download_pdf_bytes, fetch_announcement_list
 from app.config import CNINFO_STATIC_BASE, DEFAULT_KEYWORDS, DEFAULT_LOOKBACK_DAYS, LLM_ENABLED, MAX_WORKERS
 from app.db import (
+    deduplicate_and_normalize_records,
     get_conn,
     get_existing_announcement_ids,
     init_db,
@@ -334,8 +335,9 @@ def run_sync(
 
             flush_batch(batch_buffer)
 
-        # 刷新全部记录的到期状态（日期判定 + 赎回对账）及上市公司省市区域
-        SYNC_STATE.update(phase="reconciling", message="正在自动核对到期状态并补齐上市公司省市区域...")
+        # 刷新去重归一化、到期状态（日期判定 + 赎回对账）及上市公司省市区域
+        SYNC_STATE.update(phase="reconciling", message="正在执行去重归一化、核对到期状态并补齐上市公司省市区域...")
+        deduplicate_and_normalize_records()
         refresh_maturity_statuses()
         try:
             from app.region_service import enrich_company_regions

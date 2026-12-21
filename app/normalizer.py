@@ -611,7 +611,7 @@ def normalize_risk_level(
     if pt == "券商收益凭证" or "收益凭证" in comb or "收益类凭证" in comb:
         if is_non_guar or "浮动收益" in comb or "挂钩" in comb:
             return "R2(中低风险)"
-        if any(k in comb for k in ("固定收益凭证", "节节升利", "收益宝", "稳健宝")) or fund_source == "闲置募集资金":
+        if any(k in comb for k in ("固定收益凭证", "节节升利", "收益宝", "稳健宝")) or fund_source in ("募集资金", "闲置募集资金"):
             return "R1(低风险)"
         return "R2(中低风险)"
 
@@ -628,6 +628,69 @@ def normalize_risk_level(
         return "R1(低风险)"
 
     return "未披露"
+
+
+_CN_UPPER_DIGITS = {
+    "零": 0, "〇": 0, "壹": 1, "一": 1, "贰": 2, "二": 2, "两": 2, "叁": 3, "三": 3,
+    "肆": 4, "四": 4, "伍": 5, "五": 5, "陆": 6, "六": 6, "柒": 7, "七": 7,
+    "捌": 8, "八": 8, "玖": 9, "九": 9,
+}
+_CN_SMALL_UNITS = {"拾": 10, "十": 10, "佰": 100, "百": 100, "仟": 1000, "千": 1000}
+
+
+def parse_cn_upper_amount_wan(val_raw: str) -> Optional[float]:
+    """
+    解析纯中文大写/汉字金额并转换为“万元”（如 '贰仟万元' -> 2000.0, '柒仟伍佰万元' -> 7500.0,
+    '壹亿伍仟万元整' -> 15000.0, '贰仟肆佰伍拾万元' -> 2450.0, '玖拾伍万元' -> 95.0）。
+    """
+    raw = clean_text(val_raw)
+    if not raw or not any(ch in raw for ch in "壹贰叁肆伍陆柒捌玖拾佰仟万亿"):
+        return None
+    # 剥离常见币种前缀与“整/正”尾缀
+    s = re.sub(r"^(?:人民币|约|合计|共计|本金|金额)?", "", raw)
+    s = re.sub(r"[（(][^）)]*[）)]", "", s)
+    s = re.sub(r"(?:人民币)?(?:元)?(?:整|正)?$", "", s)
+    if not s or not re.fullmatch(r"[零〇壹一贰二两叁三肆四伍五陆六柒七捌八玖九拾十佰百仟千万亿点]+", s):
+        return None
+    # 至少必须含一个数字或单位（且含“万/亿/仟/佰/拾”，防止把普通汉字误解析）
+    if not any(u in s for u in "万亿仟千佰百拾十"):
+        return None
+
+    def _parse_sec(sec: str) -> float:
+        total = 0
+        num = 0
+        has_any = False
+        for ch in sec:
+            if ch in _CN_UPPER_DIGITS:
+                num = _CN_UPPER_DIGITS[ch]
+                has_any = True
+            elif ch in _CN_SMALL_UNITS:
+                unit = _CN_SMALL_UNITS[ch]
+                if num == 0 and not has_any:
+                    num = 1
+                total += num * unit
+                num = 0
+                has_any = True
+        return float(total + num)
+
+    yi_part = 0.0
+    wan_part = 0.0
+    rem_part = 0.0
+    rest = s
+    if "亿" in rest:
+        left, rest = rest.split("亿", 1)
+        yi_part = _parse_sec(left) if left else 1.0
+    if "万" in rest:
+        left, rest = rest.split("万", 1)
+        wan_part = _parse_sec(left) if left else 1.0
+    if rest:
+        # 处理“壹亿伍”或“贰万伍”省写（暂保守按原位解析）
+        rem_part = _parse_sec(rest)
+
+    val_wan = yi_part * 10000.0 + wan_part + rem_part / 10000.0
+    if val_wan <= 0:
+        return None
+    return round(val_wan, 4)
 
 
 def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = "") -> Tuple[Optional[float], str]:
@@ -715,6 +778,9 @@ def parse_amount_wan(val_raw: str, header_raw: str = "", table_unit_hint: str = 
     # 抽取数值（注意：带千分位逗号的分支必须至少包含一个逗号，避免 1000 被截断成 100！）
     m = re.search(r"([+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[+-]?\d+(?:\.\d+)?)", raw_num_scan)
     if not m:
+        cn_val = parse_cn_upper_amount_wan(raw)
+        if cn_val is not None:
+            return (cn_val, currency)
         return (None, currency)
     num_str = m.group(1).replace(",", "")
     try:
@@ -1382,22 +1448,86 @@ def compute_holding_days(
     return (None, False)
 
 
-def normalize_fund_source(raw: str, fallback_hint: str = "") -> str:
-    text = f"{raw or ''}"
-    for src in (text, fallback_hint or ""):
+def normalize_fund_source(raw: str, *fallback_hints: str) -> str:
+    """
+    将所有资金来源写法严格归一化为 5 个标准值：
+      - 自有资金（含 闲置自有资金/自有闲置资金/暂时闲置自有资金/自筹资金）
+      - 募集资金（含 闲置募集资金/暂时闲置募集资金/可转债募集资金/定增募集资金/IPO募集资金）
+      - 超募资金（含 闲置超募资金）
+      - 募集与自有混合（同时含募集与自有）
+      - 未注明
+    """
+    for src in (raw or "", *fallback_hints):
         if not src:
             continue
-        has_raise = any(k in src for k in ("募集", "募资", "超募", "可转债", "定增", "首发"))
-        has_own = any(k in src for k in ("自有", "自筹"))
+        s = clean_text(src)
+        if not s or s in ("-", "--", "—", "——", "/", "无", "不适用", "未注明"):
+            continue
+        has_raise = any(k in s for k in ("募集", "募资", "超募", "可转债", "定增", "首发", "IPO"))
+        has_own = any(k in s for k in ("自有", "自筹"))
         if has_raise and has_own:
-            return "募集+自有资金"
-        if "超募" in src:
-            return "闲置超募资金"
+            return "募集与自有混合"
+        if "超募" in s:
+            return "超募资金"
         if has_raise:
-            return "闲置募集资金"
+            return "募集资金"
         if has_own:
-            return "闲置自有资金"
+            return "自有资金"
     return "未注明"
+
+
+_PROD_PUNCT_TRANS = str.maketrans({
+    "（": "(", "）": ")", "【": "[", "】": "]", "：": ":", "，": ",",
+    "；": ";", "－": "-", "—": "-", "–": "-", "“": "\"", "”": "\"",
+    "‘": "'", "’": "'", "　": "",
+})
+_GENERIC_PROD_NAMES = frozenset({
+    "", "未披露", "理财产品", "银行理财", "银行理财产品", "结构性存款", "人民币结构性存款",
+    "大额存单", "单位大额存单", "可转让大额存单", "通知存款", "七天通知存款", "7天通知存款",
+    "定期存款", "单位定期存款", "协定存款", "收益凭证", "国债逆回购", "货币基金",
+    "现金管理产品", "存款", "保本浮动收益", "保本浮动收益型", "保本固定收益", "保本固定收益型",
+})
+_PROD_CODE_TOKEN_RE = re.compile(
+    r"[A-Za-z]{1,8}\d{3,}[A-Za-z0-9\-_]*|\d{5,}|第?[一二三四五六七八九十\d]{1,6}(?:期|号|款)"
+)
+
+
+def normalize_product_key(prod: Optional[str]) -> str:
+    s = clean_text(prod or "").translate(_PROD_PUNCT_TRANS)
+    return s.lower()
+
+
+def extract_product_code_tokens(prod: Optional[str]) -> Tuple[str, ...]:
+    s = clean_text(prod or "").translate(_PROD_PUNCT_TRANS)
+    if not s or s in _GENERIC_PROD_NAMES:
+        return ()
+    toks = [t.upper() for t in _PROD_CODE_TOKEN_RE.findall(s)]
+    # 剔除纯年份或纯常见期限词（如 2025年/2026年 不会匹配，因正则要求 5位+数字或 期/号/款）
+    return tuple(toks)
+
+
+def products_conflict_explicit_codes(prod_a: Optional[str], prod_b: Optional[str]) -> bool:
+    """
+    判断两个产品名是否明确携带了互不相同的产品编码/期号（如 CSDVY202624049 vs CSDVY202624187、
+    910012288 vs 910012289、A55235期 vs A55233期）。
+    若任一方为通用产品名/空/无明确编码，或双方编码一致/为截断前缀关系，返回 False（可归并去重）。
+    """
+    ka = normalize_product_key(prod_a)
+    kb = normalize_product_key(prod_b)
+    if not ka or not kb or ka == kb:
+        return False
+    if ka in _GENERIC_PROD_NAMES or kb in _GENERIC_PROD_NAMES:
+        return False
+    ca = extract_product_code_tokens(prod_a)
+    cb = extract_product_code_tokens(prod_b)
+    if not ca or not cb:
+        return False
+    if ca == cb:
+        return False
+    # 兼容一方因 PDF 截断而只留前半截编码（如 '20261214' vs '20261214001'）
+    if len(ca) == len(cb) and all(a == b or a.startswith(b) or b.startswith(a) for a, b in zip(ca, cb)):
+        return False
+    return True
 
 
 def make_fingerprint(rec: Dict) -> str:

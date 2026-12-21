@@ -8,11 +8,15 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from app.config import DB_PATH
 from app.normalizer import (
     RISK_LEVEL_ORDER,
+    clean_text,
     compute_holding_days,
     compute_maturity_status,
     make_fingerprint,
+    normalize_fund_source,
+    normalize_product_key,
     normalize_risk_level,
     parse_single_date,
+    products_conflict_explicit_codes,
 )
 
 
@@ -349,6 +353,7 @@ def replace_announcement_records(
                         rec["sec_name"] = nn
         replacement_id = None
         rec.setdefault("created_at", now)
+        rec["fund_source"] = normalize_fund_source(rec.get("fund_source") or "")
         if not rec.get("risk_level"):
             rec["risk_level"] = normalize_risk_level(
                 "",
@@ -384,8 +389,6 @@ def replace_announcement_records(
                   AND sec_code = ?
                   AND ABS(amount_wan - ?) <= 0.05
                   AND COALESCE(NULLIF(TRIM(currency), ''), '人民币') = ?
-                  AND (product_name IS NULL OR TRIM(product_name) IN ('', '未披露')
-                       OR ? IN ('', '未披露') OR TRIM(product_name) = ?)
                   AND (
                       institution_main = ?
                       OR institution_main IS NULL OR institution_main IN ('', '未披露')
@@ -393,8 +396,12 @@ def replace_announcement_records(
                   )
                 ORDER BY id ASC
                 """,
-                (announcement_id, sec_code, float(amt), currency, product, product, inst, inst),
+                (announcement_id, sec_code, float(amt), currency, inst, inst),
             ).fetchall()
+            candidates = [
+                c for c in candidates
+                if not products_conflict_explicit_codes(c["product_name"], product)
+            ]
 
             def _is_same_deal(cand: sqlite3.Row) -> bool:
                 if s_dt or e_dt:
@@ -897,6 +904,210 @@ def refresh_maturity_statuses(db_path: Path = DB_PATH, today_str: Optional[str] 
             conn.executemany("UPDATE records SET maturity_status = '已提前收回' WHERE id = ?", ((i,) for i in early_ids))
 
 
+def deduplicate_and_normalize_records(db_path: Path = DB_PATH) -> Dict[str, int]:
+    """
+    全库幂等清洗（同步后自动执行）：
+      1) 资金来源严格归一化为 5 个标准值（自有资金 / 募集资金 / 超募资金 / 募集与自有混合 / 未注明）；
+      2) 同公告日硬去重（定死规则：同公司 + 同机构 + 同金额 + 同起止日 + 同公告日只留信息最完整的一条，
+         仅对明确标注了不同产品代码/期号的分笔产品予以保留）；
+      3) 跨公告精确日期去重（同公司 + 同交易类型 + 同机构 + 同金额 + 同起息日 + 同精确到期日，无冲突产品编码时只留一条主记录并回填缺失字段）。
+    """
+    fund_updated = 0
+    same_date_removed = 0
+    cross_ann_removed = 0
+
+    def _pm_prio(pm: str) -> int:
+        s = str(pm or "")
+        if s == "prose_regex":
+            return 3
+        if s.endswith("_summary12m"):
+            return 2
+        if s.endswith("_special"):
+            return 1
+        return 0
+
+    def _row_richness(r: sqlite3.Row, prefer_redeem: bool = False) -> Tuple[int, int, int, int, int, int]:
+        is_red = (1 if r["record_type"] == "到期赎回" else 0) if prefer_redeem else 0
+        is_corr = 1 if ("更正" in (r["ann_title"] or "")) else 0
+        pm_rank = -_pm_prio(r["parse_method"] or "")
+        info_cnt = (
+            (1 if r["actual_income_wan"] is not None else 0)
+            + (1 if (r["branch_name"] and r["branch_name"] != "未披露") else 0)
+            + (1 if (r["yield_rate_raw"] or "").strip() else 0)
+            + (1 if (r["risk_level"] and r["risk_level"] != "未披露") else 0)
+            + (1 if (r["end_date_iso"] or "").strip() else 0)
+        )
+        return (is_red, is_corr, pm_rank, info_cnt, len(r["product_name"] or ""), -int(r["id"]))
+
+    def _cluster_and_dedup(
+        conn: sqlite3.Connection,
+        rows_in: List[sqlite3.Row],
+        require_exact_prod_when_dateless: bool,
+        prefer_redeem: bool,
+    ) -> Tuple[int, set]:
+        removed = 0
+        touched_anns: set = set()
+        # 将当前桶内可归并的记录聚类
+        clusters: List[List[sqlite3.Row]] = []
+        for row in rows_in:
+            s_dt = (row["start_date"] or "").strip()
+            e_eff = (row["end_date_iso"] or row["end_date"] or "").strip()
+            placed = False
+            for cl in clusters:
+                rep = cl[0]
+                if require_exact_prod_when_dateless and not s_dt and not e_eff:
+                    if normalize_product_key(rep["product_name"]) != normalize_product_key(row["product_name"]):
+                        continue
+                    if (
+                        rep["actual_income_wan"] is not None
+                        and row["actual_income_wan"] is not None
+                        and abs(float(rep["actual_income_wan"]) - float(row["actual_income_wan"])) > 0.05
+                    ):
+                        continue
+                else:
+                    if products_conflict_explicit_codes(rep["product_name"], row["product_name"]):
+                        continue
+                cl.append(row)
+                placed = True
+                break
+            if not placed:
+                clusters.append([row])
+
+        for cl in clusters:
+            if len(cl) <= 1:
+                continue
+            cl.sort(key=lambda x: _row_richness(x, prefer_redeem=prefer_redeem), reverse=True)
+            winner = cl[0]
+            losers = cl[1:]
+            # 将 losers 中的高完整度字段回填到 winner
+            for loser in losers:
+                _enrich_existing_row(conn, winner, dict(loser))
+                conn.execute("DELETE FROM records WHERE id = ?", (loser["id"],))
+                touched_anns.add(loser["announcement_id"])
+                removed += 1
+            touched_anns.add(winner["announcement_id"])
+        return removed, touched_anns
+
+    with get_conn(db_path) as conn:
+        # 1. 资金来源严格归一化（records + announcements）
+        legacy_map = [
+            ("自有资金", ("闲置自有资金", "自有闲置资金", "暂时闲置自有资金", "自筹资金", "闲置自筹资金")),
+            ("募集资金", ("闲置募集资金", "暂时闲置募集资金", "可转债募集资金", "定增募集资金")),
+            ("超募资金", ("闲置超募资金", "暂时闲置超募资金")),
+            ("募集与自有混合", ("募集+自有资金", "募集 + 自有资金", "募集及自有资金", "自有及募集资金", "自有+募集资金")),
+        ]
+        for std_val, old_vals in legacy_map:
+            ph = ",".join(["?"] * len(old_vals))
+            cur = conn.execute(
+                f"UPDATE records SET fund_source = ? WHERE fund_source IN ({ph})",
+                (std_val, *old_vals),
+            )
+            fund_updated += cur.rowcount
+            conn.execute(
+                f"UPDATE announcements SET fund_source_hint = ? WHERE fund_source_hint IN ({ph})",
+                (std_val, *old_vals),
+            )
+        # 兜底扫描任何非常规写法
+        for r in conn.execute(
+            "SELECT DISTINCT fund_source FROM records WHERE fund_source NOT IN ('自有资金','募集资金','超募资金','募集与自有混合','未注明')"
+        ).fetchall():
+            raw_fs = r["fund_source"]
+            norm_fs = normalize_fund_source(raw_fs or "")
+            cur = conn.execute(
+                "UPDATE records SET fund_source = ? WHERE COALESCE(fund_source, '') = ?",
+                (norm_fs, raw_fs or ""),
+            )
+            fund_updated += cur.rowcount
+
+        all_touched_anns: set = set()
+
+        # 2. 同公告日硬去重：同公司 + 同机构 + 同金额 + 同起止日 + 同公告日
+        dup_keys_same_day = conn.execute(
+            """
+            SELECT sec_code,
+                   TRIM(COALESCE(institution_main, '')) AS inst_k,
+                   ROUND(COALESCE(amount_wan, 0), 2) AS amt_k,
+                   COALESCE(NULLIF(TRIM(currency), ''), '人民币') AS curr_k,
+                   TRIM(COALESCE(start_date, '')) AS s_k,
+                   TRIM(COALESCE(NULLIF(end_date_iso, ''), end_date, '')) AS e_k,
+                   TRIM(COALESCE(announce_date, '')) AS ad_k
+            FROM records
+            GROUP BY sec_code, inst_k, amt_k, curr_k, s_k, e_k, ad_k
+            HAVING COUNT(*) > 1
+            """
+        ).fetchall()
+        for dk in dup_keys_same_day:
+            grp = conn.execute(
+                """
+                SELECT * FROM records
+                WHERE sec_code = ?
+                  AND TRIM(COALESCE(institution_main, '')) = ?
+                  AND ROUND(COALESCE(amount_wan, 0), 2) = ?
+                  AND COALESCE(NULLIF(TRIM(currency), ''), '人民币') = ?
+                  AND TRIM(COALESCE(start_date, '')) = ?
+                  AND TRIM(COALESCE(NULLIF(end_date_iso, ''), end_date, '')) = ?
+                  AND TRIM(COALESCE(announce_date, '')) = ?
+                ORDER BY id ASC
+                """,
+                (dk["sec_code"], dk["inst_k"], dk["amt_k"], dk["curr_k"], dk["s_k"], dk["e_k"], dk["ad_k"]),
+            ).fetchall()
+            rem, t_anns = _cluster_and_dedup(
+                conn, grp, require_exact_prod_when_dateless=True, prefer_redeem=True
+            )
+            same_date_removed += rem
+            all_touched_anns.update(t_anns)
+
+        # 3. 跨公告精确日期去重（同公司 + 同交易类型 + 同机构 + 同金额 + 同起息日 + 同精确到期日，跨不同公告日）
+        dup_keys_cross = conn.execute(
+            """
+            SELECT sec_code,
+                   record_type,
+                   TRIM(COALESCE(institution_main, '')) AS inst_k,
+                   ROUND(COALESCE(amount_wan, 0), 2) AS amt_k,
+                   COALESCE(NULLIF(TRIM(currency), ''), '人民币') AS curr_k,
+                   TRIM(start_date) AS s_k,
+                   TRIM(end_date_iso) AS e_k
+            FROM records
+            WHERE TRIM(COALESCE(start_date, '')) != ''
+              AND TRIM(COALESCE(end_date_iso, '')) != ''
+            GROUP BY sec_code, record_type, inst_k, amt_k, curr_k, s_k, e_k
+            HAVING COUNT(DISTINCT announcement_id) > 1
+            """
+        ).fetchall()
+        for dk in dup_keys_cross:
+            grp = conn.execute(
+                """
+                SELECT * FROM records
+                WHERE sec_code = ?
+                  AND record_type = ?
+                  AND TRIM(COALESCE(institution_main, '')) = ?
+                  AND ROUND(COALESCE(amount_wan, 0), 2) = ?
+                  AND COALESCE(NULLIF(TRIM(currency), ''), '人民币') = ?
+                  AND TRIM(start_date) = ?
+                  AND TRIM(end_date_iso) = ?
+                ORDER BY announce_date ASC, id ASC
+                """,
+                (dk["sec_code"], dk["record_type"], dk["inst_k"], dk["amt_k"], dk["curr_k"], dk["s_k"], dk["e_k"]),
+            ).fetchall()
+            rem, t_anns = _cluster_and_dedup(
+                conn, grp, require_exact_prod_when_dateless=False, prefer_redeem=False
+            )
+            cross_ann_removed += rem
+            all_touched_anns.update(t_anns)
+
+        for aid in all_touched_anns:
+            conn.execute(
+                "UPDATE announcements SET record_count = (SELECT COUNT(*) FROM records WHERE announcement_id = ?) WHERE announcement_id = ?",
+                (aid, aid),
+            )
+
+    return {
+        "fund_updated": fund_updated,
+        "same_date_removed": same_date_removed,
+        "cross_ann_removed": cross_ann_removed,
+    }
+
+
 def _contains_pattern(value: str) -> str:
     literal = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{literal}%"
@@ -923,13 +1134,22 @@ def build_where_clause(filters: Dict[str, Any]) -> Tuple[str, List[Any]]:
         ("institution_type", "institution_type"),
         ("institution_main", "institution_main"),
         ("product_type", "product_type"),
-        ("fund_source", "fund_source"),
         ("sec_code", "sec_code"),
     ]:
         val = (filters.get(key) or "").strip()
         if val:
             clauses.append(f"{col} = ?")
             params.append(val)
+
+    fund_src = (filters.get("fund_source") or "").strip()
+    if fund_src:
+        if fund_src == "__OWN_ALL__":
+            clauses.append("fund_source IN ('自有资金', '募集与自有混合')")
+        elif fund_src == "__RAISE_ALL__":
+            clauses.append("fund_source IN ('募集资金', '超募资金', '募集与自有混合')")
+        else:
+            clauses.append("fund_source = ?")
+            params.append(fund_src)
 
     risk = (filters.get("risk_level") or "").strip()
     if risk:
@@ -1100,6 +1320,7 @@ def query_records(
             SELECT
                 COUNT(*) AS total,
                 COALESCE(SUM(CASE WHEN currency = '人民币' OR currency IS NULL OR currency = '' THEN amount_wan ELSE 0 END), 0) AS total_amount_wan,
+                COUNT(CASE WHEN currency IS NOT NULL AND currency != '' AND currency != '人民币' THEN 1 END) AS foreign_count,
                 COUNT(DISTINCT sec_code) AS unique_companies,
                 COUNT(DISTINCT CASE WHEN TRIM(institution_main) NOT IN ('', '未披露') THEN TRIM(institution_main) END) AS unique_institutions,
                 AVG(COALESCE(yield_max, yield_min)) AS avg_yield_max
@@ -1108,6 +1329,14 @@ def query_records(
             """,
             params,
         ).fetchone()
+        foreign_breakdown = ""
+        if (summary_row["foreign_count"] or 0) > 0:
+            fc_where = (f"{where_sql} AND " if where_sql else "WHERE ") + "currency IS NOT NULL AND currency != '' AND currency != '人民币'"
+            fc_rows = conn.execute(
+                f"SELECT currency, COUNT(*) c FROM records {fc_where} GROUP BY currency ORDER BY c DESC",
+                params,
+            ).fetchall()
+            foreign_breakdown = " · ".join(f"{r['currency']} {r['c']}笔" for r in fc_rows)
 
         offset = max(0, (page - 1) * page_size)
         if page_size > 0:
@@ -1124,6 +1353,8 @@ def query_records(
         return {
             "total": summary_row["total"],
             "total_amount_wan": round(summary_row["total_amount_wan"] or 0.0, 2),
+            "foreign_count": summary_row["foreign_count"] or 0,
+            "foreign_breakdown": foreign_breakdown,
             "unique_companies": summary_row["unique_companies"],
             "unique_institutions": summary_row["unique_institutions"],
             "avg_yield_max": round(summary_row["avg_yield_max"], 2) if summary_row["avg_yield_max"] is not None else None,
@@ -1148,6 +1379,8 @@ def get_overview_stats(db_path: Path = DB_PATH, today_str: Optional[str] = None)
                     COUNT(CASE WHEN maturity_status = '存续中' THEN 1 END) AS active_records,
                     COUNT(CASE WHEN maturity_status IN ('已到期', '已提前收回', '已到期赎回') THEN 1 END) AS matured_records,
                     COUNT(CASE WHEN maturity_status = '随时可转让/赎回' THEN 1 END) AS flexible_records,
+                    COUNT(CASE WHEN maturity_status = '未知' OR maturity_status IS NULL OR maturity_status = '' THEN 1 END) AS unknown_records,
+                    COUNT(CASE WHEN currency IS NOT NULL AND currency != '' AND currency != '人民币' THEN 1 END) AS foreign_currency_records,
                     COUNT(CASE WHEN record_type = '本次新购' AND maturity_status = '存续中' AND end_date_iso >= ? AND end_date_iso <= ? THEN 1 END) AS expiring_30d_count,
                     COALESCE(SUM(CASE WHEN record_type = '本次新购' AND maturity_status = '存续中' AND end_date_iso >= ? AND end_date_iso <= ? AND (currency IN ('人民币', '') OR currency IS NULL) THEN amount_wan ELSE 0 END), 0) AS expiring_30d_amount_wan,
                     COALESCE(SUM(CASE WHEN record_type = '本次新购' AND (currency IN ('人民币', '') OR currency IS NULL) THEN amount_wan ELSE 0 END), 0) AS total_buy_amount_wan,
@@ -1178,10 +1411,43 @@ def get_overview_stats(db_path: Path = DB_PATH, today_str: Optional[str] = None)
         last_sync = conn.execute(
             "SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1"
         ).fetchone()
+        prospect_summary: Optional[Dict[str, Any]] = None
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prospect_scores'").fetchone():
+            prow = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN grade = 'S' THEN 1 ELSE 0 END) AS s_cnt,
+                    SUM(CASE WHEN grade = 'A' THEN 1 ELSE 0 END) AS a_cnt,
+                    SUM(CASE WHEN grade = 'B' THEN 1 ELSE 0 END) AS b_cnt,
+                    SUM(CASE WHEN grade IN ('S', 'A') THEN 1 ELSE 0 END) AS sa_cnt,
+                    SUM(CASE WHEN expiring_60d_cnt > 0 AND red_flag_count = 0 THEN 1 ELSE 0 END) AS exp60_cnt,
+                    SUM(CASE WHEN has_small_bank = 1 AND red_flag_count = 0 THEN 1 ELSE 0 END) AS downshift_cnt,
+                    SUM(CASE WHEN behavior_tag LIKE '未开发现金奶牛%' AND red_flag_count = 0 THEN 1 ELSE 0 END) AS cashcow_cnt,
+                    MAX(fin_period) AS fin_period,
+                    MAX(updated_at) AS updated_at
+                FROM prospect_scores
+                WHERE latest_cash_yi >= 0.25 OR trough_cash_yi >= 0.25 OR has_own_fund = 1 OR only_raise_fund = 1 OR total_score >= 50
+                """
+            ).fetchone()
+            if prow and (prow["total"] or 0) > 0:
+                prospect_summary = {
+                    "total": int(prow["total"] or 0),
+                    "s_cnt": int(prow["s_cnt"] or 0),
+                    "a_cnt": int(prow["a_cnt"] or 0),
+                    "b_cnt": int(prow["b_cnt"] or 0),
+                    "sa_cnt": int(prow["sa_cnt"] or 0),
+                    "exp60_cnt": int(prow["exp60_cnt"] or 0),
+                    "downshift_cnt": int(prow["downshift_cnt"] or 0),
+                    "cashcow_cnt": int(prow["cashcow_cnt"] or 0),
+                    "fin_period": prow["fin_period"] or "",
+                    "updated_at": prow["updated_at"] or "",
+                }
         return {
             "records": rec_stats,
             "announcements": ann_stats,
             "last_sync": dict(last_sync) if last_sync else None,
+            "prospect_summary": prospect_summary,
         }
 
 

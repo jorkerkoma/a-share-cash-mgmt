@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app.config import BASE_DIR, DB_PATH, WEB_DIR
-from app.db import get_conn, get_overview_stats, get_prospect_dataset, get_review_queue, init_db, refresh_maturity_statuses
+from app.db import deduplicate_and_normalize_records, get_conn, get_overview_stats, get_prospect_dataset, get_review_queue, init_db, refresh_maturity_statuses
 from app.exporter import export_excel_to_file
 from app.prospect_scorer import refresh_prospect_behaviors
 
@@ -136,6 +136,7 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
     init_db(db_path)
     bj_now = datetime.now(BJ_TZ)
     bj_today = bj_now.strftime("%Y-%m-%d")
+    deduplicate_and_normalize_records(db_path=db_path)
     refresh_maturity_statuses(db_path=db_path, today_str=bj_today)
     refresh_prospect_behaviors(db_path=db_path, today_str=bj_today)
 
