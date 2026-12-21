@@ -11,6 +11,7 @@ from app.config import WEB_DIR
 from app.db import (
     get_filter_options,
     get_overview_stats,
+    get_prospect_dataset,
     get_rankings,
     get_review_queue,
     init_db,
@@ -186,6 +187,11 @@ def api_rankings(
 @app.get("/api/review")
 def api_review(page: int = Query(1, ge=1), page_size: int = Query(50, ge=10, le=200)):
     return get_review_queue(page=page, page_size=page_size)
+
+
+@app.get("/api/prospects", dependencies=[Depends(_refresh_maturity_for_today)])
+def api_prospects():
+    return get_prospect_dataset()
 
 
 @app.get("/api/export", dependencies=[Depends(_refresh_maturity_for_today)])

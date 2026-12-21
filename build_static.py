@@ -8,8 +8,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app.config import BASE_DIR, DB_PATH, WEB_DIR
-from app.db import get_conn, get_overview_stats, get_review_queue, init_db, refresh_maturity_statuses
+from app.db import get_conn, get_overview_stats, get_prospect_dataset, get_review_queue, init_db, refresh_maturity_statuses
 from app.exporter import export_excel_to_file
+from app.prospect_scorer import refresh_prospect_behaviors
 
 BJ_TZ = timezone(timedelta(hours=8))
 DIST_DIR = BASE_DIR / "dist"
@@ -136,6 +137,7 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
     bj_now = datetime.now(BJ_TZ)
     bj_today = bj_now.strftime("%Y-%m-%d")
     refresh_maturity_statuses(db_path=db_path, today_str=bj_today)
+    refresh_prospect_behaviors(db_path=db_path, today_str=bj_today)
 
     DIST_DATA_DIR.mkdir(parents=True, exist_ok=True)
     DIST_SHARDS_DIR.mkdir(parents=True, exist_ok=True)
@@ -204,7 +206,40 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
     if legacy_records.exists():
         legacy_records.unlink()
 
-    # 2. 导出 meta.json（首屏全量 KPI 概览 + 分片清单 + 公告统计 + 待复核清单，压缩后约 10KB 秒开）
+    # 1.5 导出选客评分数据 prospects.json（V2 列式紧凑编码，按最新行为与到期窗口实时重算，零 Tushare 依赖）
+    prospect_ds = get_prospect_dataset(db_path=db_path)
+    prospect_summary = dict(prospect_ds["summary"])
+    p_items = prospect_ds["items"]
+    p_q_periods = []
+    if p_items:
+        p_q_periods = (p_items[0].get("detail") or {}).get("q_periods") or []
+    p_skip = {"ts_code", "act_ent_type", "fin_period", "updated_at", "detail"}
+    p_fields = [k for k in p_items[0].keys() if k not in p_skip] + ["q_cash_yi"] if p_items else []
+    p_rows = []
+    for it in p_items:
+        row_arr = [it.get(k) for k in p_fields[:-1]]
+        row_arr.append((it.get("detail") or {}).get("q_cash_yi") or [])
+        p_rows.append(row_arr)
+    prospect_path = DIST_DATA_DIR / "prospects.json"
+    prospect_bytes = json.dumps(
+        {
+            "v": 2,
+            "generated_at": bj_now.strftime("%Y-%m-%d %H:%M"),
+            "today": bj_today,
+            "fin_period": prospect_summary.get("fin_period") or "",
+            "q_periods": p_q_periods,
+            "summary": prospect_summary,
+            "fields": p_fields,
+            "rows": p_rows,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    prospect_path.write_bytes(prospect_bytes)
+    prospect_summary["h"] = hashlib.sha256(prospect_bytes).hexdigest()[:10]
+    prospect_summary["kb"] = round(len(prospect_bytes) / 1024, 1)
+
+    # 2. 导出 meta.json（首屏全量 KPI 概览 + 分片清单 + 公告统计 + 待复核清单 + 选客概览，秒开）
     ov = get_overview_stats(db_path=db_path, today_str=bj_today)
     rev = get_review_queue(page=1, page_size=0, db_path=db_path)
     meta_payload = {
@@ -217,6 +252,7 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
         "overview": ov["records"],
         "announcements": ov["announcements"],
         "last_sync": ov["last_sync"],
+        "prospect_summary": prospect_summary,
         "review_items": [
             {
                 "announce_date": x["announce_date"],
@@ -263,6 +299,8 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
         "shards_total_kb": round(total_shard_bytes / 1024, 1),
         "max_shard_kb": round(max_shard_bytes / 1024, 1),
         "meta_json_kb": round(meta_path.stat().st_size / 1024, 1),
+        "prospects_kb": prospect_summary["kb"],
+        "prospects_sa_cnt": prospect_summary.get("sa_cnt", 0),
         "excel_kb": round(xlsx_path.stat().st_size / 1024, 1),
         "generated_at": meta_payload["generated_at"],
     }

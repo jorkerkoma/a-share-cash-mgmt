@@ -145,6 +145,11 @@ def init_db(db_path: Path = DB_PATH) -> None:
                     hd_updates.append((days, row[0]))
             if hd_updates:
                 conn.executemany("UPDATE records SET holding_days = ? WHERE id = ?", hd_updates)
+        try:
+            from app.prospect_scorer import _ensure_prospect_table
+            _ensure_prospect_table(conn)
+        except Exception:
+            pass
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_reconcile ON records(sec_code, record_type, institution_main)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_sec_amt ON records(sec_code, amount_wan)")
         if not conn.execute(
@@ -1414,3 +1419,86 @@ def get_review_queue(page: int = 1, page_size: int = 50, db_path: Path = DB_PATH
             (page_size if page_size > 0 else -1, offset),
         ).fetchall()
         return {"total": total, "items": [dict(r) for r in rows]}
+
+
+def get_prospect_dataset(db_path: Path = DB_PATH, min_cash_yi: float = 0.25) -> Dict[str, Any]:
+    """Return scored prospect dataset (all companies with meaningful cash or existing wealth-mgmt behavior)."""
+    import json as _json
+    with get_conn(db_path) as conn:
+        tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='prospect_scores'"
+        ).fetchone()
+        if not tbl:
+            return {"summary": {"total": 0, "s_cnt": 0, "a_cnt": 0, "b_cnt": 0, "exp60_cnt": 0, "fin_period": ""}, "items": []}
+        rows = conn.execute(
+            """
+            SELECT * FROM prospect_scores
+            WHERE latest_cash_yi >= ? OR trough_cash_yi >= ? OR has_own_fund = 1 OR only_raise_fund = 1 OR total_score >= 50
+            ORDER BY
+                CASE grade WHEN 'S' THEN 0 WHEN 'A' THEN 1 WHEN 'B' THEN 2 ELSE 3 END ASC,
+                total_score DESC,
+                COALESCE(trough_cash_yi, latest_cash_yi, 0) DESC
+            """,
+            (min_cash_yi, min_cash_yi),
+        ).fetchall()
+        items = []
+        s_cnt = a_cnt = b_cnt = exp60_cnt = downshift_cnt = cashcow_cnt = 0
+        fin_period = ""
+        updated_at = ""
+        for r in rows:
+            d = dict(r)
+            if not fin_period and d.get("fin_period"):
+                fin_period = d["fin_period"]
+            if not updated_at and d.get("updated_at"):
+                updated_at = d["updated_at"]
+            for jf in ("red_flags", "soft_notes", "pitch_points"):
+                raw_v = d.get(jf)
+                if isinstance(raw_v, str):
+                    try:
+                        d[jf] = _json.loads(raw_v)
+                    except Exception:
+                        d[jf] = []
+                elif raw_v is None:
+                    d[jf] = []
+            dj = d.get("detail_json")
+            if isinstance(dj, str) and dj:
+                try:
+                    d["detail"] = _json.loads(dj)
+                except Exception:
+                    d["detail"] = {}
+            else:
+                d["detail"] = {}
+            d.pop("detail_json", None)
+
+            g = d.get("grade")
+            has_red = bool(d["red_flags"])
+            if not has_red:
+                if g == "S":
+                    s_cnt += 1
+                elif g == "A":
+                    a_cnt += 1
+                elif g == "B":
+                    b_cnt += 1
+                if (d.get("expiring_60d_cnt") or 0) > 0:
+                    exp60_cnt += 1
+                if "逐利下沉" in (d.get("behavior_tag") or ""):
+                    downshift_cnt += 1
+                if "未开发低息" in (d.get("behavior_tag") or ""):
+                    cashcow_cnt += 1
+            items.append(d)
+
+        return {
+            "summary": {
+                "total": len(items),
+                "s_cnt": s_cnt,
+                "a_cnt": a_cnt,
+                "b_cnt": b_cnt,
+                "sa_cnt": s_cnt + a_cnt,
+                "exp60_cnt": exp60_cnt,
+                "downshift_cnt": downshift_cnt,
+                "cashcow_cnt": cashcow_cnt,
+                "fin_period": fin_period,
+                "updated_at": updated_at,
+            },
+            "items": items,
+        }

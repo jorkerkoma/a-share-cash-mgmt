@@ -11,6 +11,13 @@ const ROUTES = {
     cacheControl: "public, max-age=60, must-revalidate",
     cdnCacheControl: "public, s-maxage=180, stale-while-revalidate=600",
   },
+  "/data/prospects.json": {
+    file: "prospects.json",
+    contentType: "application/json; charset=utf-8",
+    cacheControl: "public, max-age=120, must-revalidate",
+    cdnCacheControl: "public, s-maxage=300, stale-while-revalidate=600",
+    netlifyVary: "query=h",
+  },
   "/data/records.json": {
     file: "records.json",
     contentType: "application/json; charset=utf-8",
@@ -102,6 +109,7 @@ export default async (request, context) => {
 export const config = {
   path: [
     "/data/meta.json",
+    "/data/prospects.json",
     "/data/records.json",
     "/data/all.xlsx",
     "/data/shards/*",
