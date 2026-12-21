@@ -1413,17 +1413,18 @@ def get_overview_stats(db_path: Path = DB_PATH, today_str: Optional[str] = None)
         ).fetchone()
         prospect_summary: Optional[Dict[str, Any]] = None
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prospect_scores'").fetchone():
+            no_red = "(red_flags IS NULL OR red_flags = '' OR red_flags = '[]')"
             prow = conn.execute(
-                """
+                f"""
                 SELECT
                     COUNT(*) AS total,
-                    SUM(CASE WHEN grade = 'S' THEN 1 ELSE 0 END) AS s_cnt,
-                    SUM(CASE WHEN grade = 'A' THEN 1 ELSE 0 END) AS a_cnt,
-                    SUM(CASE WHEN grade = 'B' THEN 1 ELSE 0 END) AS b_cnt,
-                    SUM(CASE WHEN grade IN ('S', 'A') THEN 1 ELSE 0 END) AS sa_cnt,
-                    SUM(CASE WHEN expiring_60d_cnt > 0 AND red_flag_count = 0 THEN 1 ELSE 0 END) AS exp60_cnt,
-                    SUM(CASE WHEN has_small_bank = 1 AND red_flag_count = 0 THEN 1 ELSE 0 END) AS downshift_cnt,
-                    SUM(CASE WHEN behavior_tag LIKE '未开发现金奶牛%' AND red_flag_count = 0 THEN 1 ELSE 0 END) AS cashcow_cnt,
+                    SUM(CASE WHEN {no_red} AND grade = 'S' THEN 1 ELSE 0 END) AS s_cnt,
+                    SUM(CASE WHEN {no_red} AND grade = 'A' THEN 1 ELSE 0 END) AS a_cnt,
+                    SUM(CASE WHEN {no_red} AND grade = 'B' THEN 1 ELSE 0 END) AS b_cnt,
+                    SUM(CASE WHEN {no_red} AND grade IN ('S', 'A') THEN 1 ELSE 0 END) AS sa_cnt,
+                    SUM(CASE WHEN {no_red} AND COALESCE(expiring_60d_cnt, 0) > 0 THEN 1 ELSE 0 END) AS exp60_cnt,
+                    SUM(CASE WHEN {no_red} AND COALESCE(behavior_tag, '') LIKE '%逐利下沉%' THEN 1 ELSE 0 END) AS downshift_cnt,
+                    SUM(CASE WHEN {no_red} AND COALESCE(behavior_tag, '') LIKE '%未开发低息%' THEN 1 ELSE 0 END) AS cashcow_cnt,
                     MAX(fin_period) AS fin_period,
                     MAX(updated_at) AS updated_at
                 FROM prospect_scores
