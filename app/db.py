@@ -1418,29 +1418,33 @@ def get_overview_stats(db_path: Path = DB_PATH, today_str: Optional[str] = None)
                 f"""
                 SELECT
                     COUNT(*) AS total,
-                    SUM(CASE WHEN {no_red} AND grade = 'S' THEN 1 ELSE 0 END) AS s_cnt,
-                    SUM(CASE WHEN {no_red} AND grade = 'A' THEN 1 ELSE 0 END) AS a_cnt,
-                    SUM(CASE WHEN {no_red} AND grade = 'B' THEN 1 ELSE 0 END) AS b_cnt,
-                    SUM(CASE WHEN {no_red} AND grade IN ('S', 'A') THEN 1 ELSE 0 END) AS sa_cnt,
-                    SUM(CASE WHEN {no_red} AND COALESCE(expiring_60d_cnt, 0) > 0 THEN 1 ELSE 0 END) AS exp60_cnt,
-                    SUM(CASE WHEN {no_red} AND COALESCE(behavior_tag, '') LIKE '%逐利下沉%' THEN 1 ELSE 0 END) AS downshift_cnt,
-                    SUM(CASE WHEN {no_red} AND COALESCE(behavior_tag, '') LIKE '%未开发低息%' THEN 1 ELSE 0 END) AS cashcow_cnt,
+                    SUM(CASE WHEN has_own_fund = 1 THEN 1 ELSE 0 END) AS own_fund_cnt,
+                    SUM(CASE WHEN has_own_fund = 1 AND ocf_latest_yi > 0 THEN 1 ELSE 0 END) AS own_ocf_pos_cnt,
+                    SUM(CASE WHEN has_own_fund = 1 AND ocf_latest_yi > 0 AND ocf_2yr_pos = 1 THEN 1 ELSE 0 END) AS own_ocf_2yr_cnt,
+                    SUM(CASE WHEN has_own_fund = 1 AND ent_category = '民营企业' THEN 1 ELSE 0 END) AS own_priv_cnt,
+                    SUM(CASE WHEN has_own_fund = 1 AND cash_short_debt_ratio >= 2 THEN 1 ELSE 0 END) AS own_cs2_cnt,
+                    SUM(CASE WHEN has_own_fund = 1 AND COALESCE(expiring_60d_cnt, 0) > 0 THEN 1 ELSE 0 END) AS own_exp60_cnt,
+                    SUM(CASE WHEN has_own_fund = 1 AND {no_red} THEN 1 ELSE 0 END) AS own_no_rf_cnt,
+                    SUM(CASE WHEN ocf_latest_yi > 0 THEN 1 ELSE 0 END) AS all_ocf_pos_cnt,
+                    SUM(CASE WHEN ocf_latest_yi > 0 AND ocf_2yr_pos = 1 THEN 1 ELSE 0 END) AS all_ocf_2yr_cnt,
                     MAX(fin_period) AS fin_period,
                     MAX(updated_at) AS updated_at
                 FROM prospect_scores
-                WHERE latest_cash_yi >= 0.25 OR trough_cash_yi >= 0.25 OR has_own_fund = 1 OR only_raise_fund = 1 OR total_score >= 50
+                WHERE ocf_latest_yi IS NOT NULL OR latest_cash_yi >= 0.25 OR trough_cash_yi >= 0.25 OR has_own_fund = 1 OR only_raise_fund = 1
                 """
             ).fetchone()
             if prow and (prow["total"] or 0) > 0:
                 prospect_summary = {
                     "total": int(prow["total"] or 0),
-                    "s_cnt": int(prow["s_cnt"] or 0),
-                    "a_cnt": int(prow["a_cnt"] or 0),
-                    "b_cnt": int(prow["b_cnt"] or 0),
-                    "sa_cnt": int(prow["sa_cnt"] or 0),
-                    "exp60_cnt": int(prow["exp60_cnt"] or 0),
-                    "downshift_cnt": int(prow["downshift_cnt"] or 0),
-                    "cashcow_cnt": int(prow["cashcow_cnt"] or 0),
+                    "own_fund_cnt": int(prow["own_fund_cnt"] or 0),
+                    "own_ocf_pos_cnt": int(prow["own_ocf_pos_cnt"] or 0),
+                    "own_ocf_2yr_cnt": int(prow["own_ocf_2yr_cnt"] or 0),
+                    "own_priv_cnt": int(prow["own_priv_cnt"] or 0),
+                    "own_cs2_cnt": int(prow["own_cs2_cnt"] or 0),
+                    "own_exp60_cnt": int(prow["own_exp60_cnt"] or 0),
+                    "own_no_rf_cnt": int(prow["own_no_rf_cnt"] or 0),
+                    "all_ocf_pos_cnt": int(prow["all_ocf_pos_cnt"] or 0),
+                    "all_ocf_2yr_cnt": int(prow["all_ocf_2yr_cnt"] or 0),
                     "fin_period": prow["fin_period"] or "",
                     "updated_at": prow["updated_at"] or "",
                 }
@@ -1689,27 +1693,38 @@ def get_review_queue(page: int = 1, page_size: int = 50, db_path: Path = DB_PATH
 
 
 def get_prospect_dataset(db_path: Path = DB_PATH, min_cash_yi: float = 0.25) -> Dict[str, Any]:
-    """Return scored prospect dataset (all companies with meaningful cash or existing wealth-mgmt behavior)."""
+    """Return objective A-share operating cash flow & cash-management dataset ordered by OCF (TTM) DESC."""
     import json as _json
     with get_conn(db_path) as conn:
         tbl = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='prospect_scores'"
         ).fetchone()
         if not tbl:
-            return {"summary": {"total": 0, "s_cnt": 0, "a_cnt": 0, "b_cnt": 0, "exp60_cnt": 0, "fin_period": ""}, "items": []}
+            return {
+                "summary": {
+                    "total": 0, "own_fund_cnt": 0, "own_ocf_pos_cnt": 0,
+                    "own_ocf_2yr_cnt": 0, "own_priv_cnt": 0, "own_cs2_cnt": 0,
+                    "own_exp60_cnt": 0, "own_no_rf_cnt": 0,
+                    "all_ocf_pos_cnt": 0, "all_ocf_2yr_cnt": 0,
+                    "fin_period": "", "updated_at": "",
+                },
+                "items": [],
+            }
         rows = conn.execute(
             """
             SELECT * FROM prospect_scores
-            WHERE latest_cash_yi >= ? OR trough_cash_yi >= ? OR has_own_fund = 1 OR only_raise_fund = 1 OR total_score >= 50
+            WHERE ocf_latest_yi IS NOT NULL OR latest_cash_yi >= ? OR trough_cash_yi >= ? OR has_own_fund = 1 OR only_raise_fund = 1
             ORDER BY
-                CASE grade WHEN 'S' THEN 0 WHEN 'A' THEN 1 WHEN 'B' THEN 2 ELSE 3 END ASC,
-                total_score DESC,
-                COALESCE(trough_cash_yi, latest_cash_yi, 0) DESC
+                CASE WHEN ocf_latest_yi IS NULL THEN 1 ELSE 0 END ASC,
+                ocf_latest_yi DESC,
+                COALESCE(latest_cash_yi, 0) DESC
             """,
             (min_cash_yi, min_cash_yi),
         ).fetchall()
         items = []
-        s_cnt = a_cnt = b_cnt = exp60_cnt = downshift_cnt = cashcow_cnt = 0
+        own_fund_cnt = own_ocf_pos_cnt = own_ocf_2yr_cnt = 0
+        own_priv_cnt = own_cs2_cnt = own_exp60_cnt = own_no_rf_cnt = 0
+        all_ocf_pos_cnt = all_ocf_2yr_cnt = 0
         fin_period = ""
         updated_at = ""
         for r in rows:
@@ -1718,7 +1733,7 @@ def get_prospect_dataset(db_path: Path = DB_PATH, min_cash_yi: float = 0.25) -> 
                 fin_period = d["fin_period"]
             if not updated_at and d.get("updated_at"):
                 updated_at = d["updated_at"]
-            for jf in ("red_flags", "soft_notes", "pitch_points"):
+            for jf in ("red_flags", "soft_notes"):
                 raw_v = d.get(jf)
                 if isinstance(raw_v, str):
                     try:
@@ -1727,6 +1742,9 @@ def get_prospect_dataset(db_path: Path = DB_PATH, min_cash_yi: float = 0.25) -> 
                         d[jf] = []
                 elif raw_v is None:
                     d[jf] = []
+            # Drop subjective scoring fields from API payload
+            for drop_k in ("total_score", "grade", "s_cash", "s_flow", "s_behavior", "s_yield", "s_gov", "s_window", "pitch_points"):
+                d.pop(drop_k, None)
             dj = d.get("detail_json")
             if isinstance(dj, str) and dj:
                 try:
@@ -1737,33 +1755,42 @@ def get_prospect_dataset(db_path: Path = DB_PATH, min_cash_yi: float = 0.25) -> 
                 d["detail"] = {}
             d.pop("detail_json", None)
 
-            g = d.get("grade")
-            has_red = bool(d["red_flags"])
-            if not has_red:
-                if g == "S":
-                    s_cnt += 1
-                elif g == "A":
-                    a_cnt += 1
-                elif g == "B":
-                    b_cnt += 1
+            ocf_val = d.get("ocf_latest_yi")
+            ocf_pos = ocf_val is not None and ocf_val > 0
+            ocf_2yr = bool(d.get("ocf_2yr_pos")) and ocf_pos
+            if ocf_pos:
+                all_ocf_pos_cnt += 1
+            if ocf_2yr:
+                all_ocf_2yr_cnt += 1
+
+            if d.get("has_own_fund"):
+                own_fund_cnt += 1
+                if ocf_pos:
+                    own_ocf_pos_cnt += 1
+                if ocf_2yr:
+                    own_ocf_2yr_cnt += 1
+                if d.get("ent_category") == "民营企业":
+                    own_priv_cnt += 1
+                if (d.get("cash_short_debt_ratio") or 0) >= 2:
+                    own_cs2_cnt += 1
                 if (d.get("expiring_60d_cnt") or 0) > 0:
-                    exp60_cnt += 1
-                if "逐利下沉" in (d.get("behavior_tag") or ""):
-                    downshift_cnt += 1
-                if "未开发低息" in (d.get("behavior_tag") or ""):
-                    cashcow_cnt += 1
+                    own_exp60_cnt += 1
+                if not d["red_flags"]:
+                    own_no_rf_cnt += 1
             items.append(d)
 
         return {
             "summary": {
                 "total": len(items),
-                "s_cnt": s_cnt,
-                "a_cnt": a_cnt,
-                "b_cnt": b_cnt,
-                "sa_cnt": s_cnt + a_cnt,
-                "exp60_cnt": exp60_cnt,
-                "downshift_cnt": downshift_cnt,
-                "cashcow_cnt": cashcow_cnt,
+                "own_fund_cnt": own_fund_cnt,
+                "own_ocf_pos_cnt": own_ocf_pos_cnt,
+                "own_ocf_2yr_cnt": own_ocf_2yr_cnt,
+                "own_priv_cnt": own_priv_cnt,
+                "own_cs2_cnt": own_cs2_cnt,
+                "own_exp60_cnt": own_exp60_cnt,
+                "own_no_rf_cnt": own_no_rf_cnt,
+                "all_ocf_pos_cnt": all_ocf_pos_cnt,
+                "all_ocf_2yr_cnt": all_ocf_2yr_cnt,
                 "fin_period": fin_period,
                 "updated_at": updated_at,
             },

@@ -207,14 +207,17 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
     if legacy_records.exists():
         legacy_records.unlink()
 
-    # 1.5 导出选客评分数据 prospects.json（V2 列式紧凑编码，按最新行为与到期窗口实时重算，零 Tushare 依赖）
+    # 1.5 导出经营性现金流排行数据 prospects.json（V2 列式紧凑编码，按 OCF_TTM 客观排序，零 Tushare 依赖）
     prospect_ds = get_prospect_dataset(db_path=db_path)
     prospect_summary = dict(prospect_ds["summary"])
     p_items = prospect_ds["items"]
     p_q_periods = []
     if p_items:
         p_q_periods = (p_items[0].get("detail") or {}).get("q_periods") or []
-    p_skip = {"ts_code", "act_ent_type", "fin_period", "updated_at", "detail"}
+    p_skip = {
+        "ts_code", "act_ent_type", "fin_period", "updated_at", "detail",
+        "total_score", "grade", "s_cash", "s_flow", "s_behavior", "s_yield", "s_gov", "s_window", "pitch_points",
+    }
     p_fields = [k for k in p_items[0].keys() if k not in p_skip] + ["q_cash_yi"] if p_items else []
     p_rows = []
     for it in p_items:
@@ -301,7 +304,8 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
         "max_shard_kb": round(max_shard_bytes / 1024, 1),
         "meta_json_kb": round(meta_path.stat().st_size / 1024, 1),
         "prospects_kb": prospect_summary["kb"],
-        "prospects_sa_cnt": prospect_summary.get("sa_cnt", 0),
+        "prospects_own_cnt": prospect_summary.get("own_fund_cnt", 0),
+        "prospects_total_cnt": prospect_summary.get("total", 0),
         "excel_kb": round(xlsx_path.stat().st_size / 1024, 1),
         "generated_at": meta_payload["generated_at"],
     }
