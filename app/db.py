@@ -152,6 +152,8 @@ def init_db(db_path: Path = DB_PATH) -> None:
         try:
             from app.prospect_scorer import _ensure_prospect_table
             _ensure_prospect_table(conn)
+            from app.overseas_sync import ensure_overseas_columns
+            ensure_overseas_columns(conn)
         except Exception:
             pass
         conn.execute("CREATE INDEX IF NOT EXISTS idx_records_reconcile ON records(sec_code, record_type, institution_main)")
@@ -1413,11 +1415,22 @@ def get_overview_stats(db_path: Path = DB_PATH, today_str: Optional[str] = None)
         ).fetchone()
         prospect_summary: Optional[Dict[str, Any]] = None
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prospect_scores'").fetchone():
+            pcols = {r[1] for r in conn.execute("PRAGMA table_info(prospect_scores)").fetchall()}
+            has_ov = "exchange_region" in pcols and "is_primary_listing" in pcols
+            exch_expr = "COALESCE(NULLIF(exchange_region, ''), 'A股')" if has_ov else "'A股'"
+            prim_expr = "COALESCE(is_primary_listing, 1)" if has_ov else "1"
             no_red = "(red_flags IS NULL OR red_flags = '' OR red_flags = '[]')"
             prow = conn.execute(
                 f"""
                 SELECT
-                    COUNT(*) AS total,
+                    COUNT(*) AS raw_total,
+                    SUM(CASE WHEN {prim_expr} = 1 THEN 1 ELSE 0 END) AS total,
+                    SUM(CASE WHEN {prim_expr} = 0 THEN 1 ELSE 0 END) AS dual_cnt,
+                    SUM(CASE WHEN {exch_expr} = 'A股' THEN 1 ELSE 0 END) AS a_cnt,
+                    SUM(CASE WHEN {exch_expr} = '港股' THEN 1 ELSE 0 END) AS hk_cnt,
+                    SUM(CASE WHEN {exch_expr} = '美股' THEN 1 ELSE 0 END) AS us_cnt,
+                    SUM(CASE WHEN {exch_expr} = '新交所' THEN 1 ELSE 0 END) AS sg_cnt,
+                    SUM(CASE WHEN {exch_expr} != 'A股' AND {prim_expr} = 1 THEN 1 ELSE 0 END) AS overseas_primary_cnt,
                     SUM(CASE WHEN has_own_fund = 1 THEN 1 ELSE 0 END) AS own_fund_cnt,
                     SUM(CASE WHEN has_own_fund = 1 AND ocf_latest_yi > 0 THEN 1 ELSE 0 END) AS own_ocf_pos_cnt,
                     SUM(CASE WHEN has_own_fund = 1 AND ocf_latest_yi > 0 AND ocf_2yr_pos = 1 THEN 1 ELSE 0 END) AS own_ocf_2yr_cnt,
@@ -1425,9 +1438,9 @@ def get_overview_stats(db_path: Path = DB_PATH, today_str: Optional[str] = None)
                     SUM(CASE WHEN has_own_fund = 1 AND cash_short_debt_ratio >= 2 THEN 1 ELSE 0 END) AS own_cs2_cnt,
                     SUM(CASE WHEN has_own_fund = 1 AND COALESCE(expiring_60d_cnt, 0) > 0 THEN 1 ELSE 0 END) AS own_exp60_cnt,
                     SUM(CASE WHEN has_own_fund = 1 AND {no_red} THEN 1 ELSE 0 END) AS own_no_rf_cnt,
-                    SUM(CASE WHEN ocf_latest_yi > 0 THEN 1 ELSE 0 END) AS all_ocf_pos_cnt,
-                    SUM(CASE WHEN ocf_latest_yi > 0 AND ocf_2yr_pos = 1 THEN 1 ELSE 0 END) AS all_ocf_2yr_cnt,
-                    MAX(fin_period) AS fin_period,
+                    SUM(CASE WHEN {prim_expr} = 1 AND ocf_latest_yi > 0 THEN 1 ELSE 0 END) AS all_ocf_pos_cnt,
+                    SUM(CASE WHEN {prim_expr} = 1 AND ocf_latest_yi > 0 AND ocf_2yr_pos = 1 THEN 1 ELSE 0 END) AS all_ocf_2yr_cnt,
+                    MAX(CASE WHEN {exch_expr} = 'A股' THEN fin_period ELSE '' END) AS fin_period,
                     MAX(updated_at) AS updated_at
                 FROM prospect_scores
                 WHERE ocf_latest_yi IS NOT NULL OR latest_cash_yi >= 0.25 OR trough_cash_yi >= 0.25 OR has_own_fund = 1 OR only_raise_fund = 1
@@ -1436,6 +1449,13 @@ def get_overview_stats(db_path: Path = DB_PATH, today_str: Optional[str] = None)
             if prow and (prow["total"] or 0) > 0:
                 prospect_summary = {
                     "total": int(prow["total"] or 0),
+                    "raw_total": int(prow["raw_total"] or 0),
+                    "dual_cnt": int(prow["dual_cnt"] or 0),
+                    "a_cnt": int(prow["a_cnt"] or 0),
+                    "hk_cnt": int(prow["hk_cnt"] or 0),
+                    "us_cnt": int(prow["us_cnt"] or 0),
+                    "sg_cnt": int(prow["sg_cnt"] or 0),
+                    "overseas_primary_cnt": int(prow["overseas_primary_cnt"] or 0),
                     "own_fund_cnt": int(prow["own_fund_cnt"] or 0),
                     "own_ocf_pos_cnt": int(prow["own_ocf_pos_cnt"] or 0),
                     "own_ocf_2yr_cnt": int(prow["own_ocf_2yr_cnt"] or 0),
@@ -1693,7 +1713,7 @@ def get_review_queue(page: int = 1, page_size: int = 50, db_path: Path = DB_PATH
 
 
 def get_prospect_dataset(db_path: Path = DB_PATH, min_cash_yi: float = 0.25) -> Dict[str, Any]:
-    """Return objective A-share operating cash flow & cash-management dataset ordered by OCF (TTM) DESC."""
+    """Return objective A-share + HK/US/SG China operating cash flow dataset ordered by OCF (TTM) DESC."""
     import json as _json
     with get_conn(db_path) as conn:
         tbl = conn.execute(
@@ -1702,7 +1722,9 @@ def get_prospect_dataset(db_path: Path = DB_PATH, min_cash_yi: float = 0.25) -> 
         if not tbl:
             return {
                 "summary": {
-                    "total": 0, "own_fund_cnt": 0, "own_ocf_pos_cnt": 0,
+                    "total": 0, "raw_total": 0, "dual_cnt": 0,
+                    "a_cnt": 0, "hk_cnt": 0, "us_cnt": 0, "sg_cnt": 0, "overseas_primary_cnt": 0,
+                    "own_fund_cnt": 0, "own_ocf_pos_cnt": 0,
                     "own_ocf_2yr_cnt": 0, "own_priv_cnt": 0, "own_cs2_cnt": 0,
                     "own_exp60_cnt": 0, "own_no_rf_cnt": 0,
                     "all_ocf_pos_cnt": 0, "all_ocf_2yr_cnt": 0,
@@ -1725,13 +1747,25 @@ def get_prospect_dataset(db_path: Path = DB_PATH, min_cash_yi: float = 0.25) -> 
         own_fund_cnt = own_ocf_pos_cnt = own_ocf_2yr_cnt = 0
         own_priv_cnt = own_cs2_cnt = own_exp60_cnt = own_no_rf_cnt = 0
         all_ocf_pos_cnt = all_ocf_2yr_cnt = 0
+        primary_total = dual_cnt = a_cnt = hk_cnt = us_cnt = sg_cnt = overseas_primary_cnt = 0
         fin_period = ""
         updated_at = ""
         for r in rows:
             d = dict(r)
-            if not fin_period and d.get("fin_period"):
+            exch = d.get("exchange_region") or "A股"
+            is_prim = 1 if d.get("is_primary_listing") in (None, 1, True) else 0
+            d["exchange_region"] = exch
+            d["fin_currency"] = d.get("fin_currency") or "CNY"
+            d["fx_to_cny"] = d.get("fx_to_cny") if d.get("fx_to_cny") is not None else 1.0
+            d["dual_markets"] = d.get("dual_markets") or ""
+            d["is_primary_listing"] = is_prim
+            d["primary_sec_code"] = d.get("primary_sec_code") or ""
+            d["data_source"] = d.get("data_source") or "tushare"
+            d.pop("org_code", None)
+
+            if exch == "A股" and d.get("fin_period") and d["fin_period"] > fin_period:
                 fin_period = d["fin_period"]
-            if not updated_at and d.get("updated_at"):
+            if d.get("updated_at") and d["updated_at"] > updated_at:
                 updated_at = d["updated_at"]
             for jf in ("red_flags", "soft_notes"):
                 raw_v = d.get(jf)
@@ -1755,13 +1789,29 @@ def get_prospect_dataset(db_path: Path = DB_PATH, min_cash_yi: float = 0.25) -> 
                 d["detail"] = {}
             d.pop("detail_json", None)
 
+            if exch == "A股":
+                a_cnt += 1
+            elif exch == "港股":
+                hk_cnt += 1
+            elif exch == "美股":
+                us_cnt += 1
+            elif exch == "新交所":
+                sg_cnt += 1
+
             ocf_val = d.get("ocf_latest_yi")
             ocf_pos = ocf_val is not None and ocf_val > 0
             ocf_2yr = bool(d.get("ocf_2yr_pos")) and ocf_pos
-            if ocf_pos:
-                all_ocf_pos_cnt += 1
-            if ocf_2yr:
-                all_ocf_2yr_cnt += 1
+
+            if is_prim:
+                primary_total += 1
+                if exch != "A股":
+                    overseas_primary_cnt += 1
+                if ocf_pos:
+                    all_ocf_pos_cnt += 1
+                if ocf_2yr:
+                    all_ocf_2yr_cnt += 1
+            else:
+                dual_cnt += 1
 
             if d.get("has_own_fund"):
                 own_fund_cnt += 1
@@ -1781,7 +1831,14 @@ def get_prospect_dataset(db_path: Path = DB_PATH, min_cash_yi: float = 0.25) -> 
 
         return {
             "summary": {
-                "total": len(items),
+                "total": primary_total,
+                "raw_total": len(items),
+                "dual_cnt": dual_cnt,
+                "a_cnt": a_cnt,
+                "hk_cnt": hk_cnt,
+                "us_cnt": us_cnt,
+                "sg_cnt": sg_cnt,
+                "overseas_primary_cnt": overseas_primary_cnt,
                 "own_fund_cnt": own_fund_cnt,
                 "own_ocf_pos_cnt": own_ocf_pos_cnt,
                 "own_ocf_2yr_cnt": own_ocf_2yr_cnt,

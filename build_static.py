@@ -207,22 +207,29 @@ def build_static_site(db_path: Path = DB_PATH) -> dict:
     if legacy_records.exists():
         legacy_records.unlink()
 
-    # 1.5 导出经营性现金流排行数据 prospects.json（V2 列式紧凑编码，按 OCF_TTM 客观排序，零 Tushare 依赖）
+    # 1.5 导出经营性现金流排行数据 prospects.json（V2 列式紧凑编码，按 OCF_TTM 客观排序，含 A股 + 港/美/新中资企业）
     prospect_ds = get_prospect_dataset(db_path=db_path)
     prospect_summary = dict(prospect_ds["summary"])
     p_items = prospect_ds["items"]
     p_q_periods = []
-    if p_items:
+    for it in p_items:
+        if it.get("exchange_region") == "A股" and (it.get("detail") or {}).get("q_periods"):
+            p_q_periods = (it.get("detail") or {}).get("q_periods") or []
+            break
+    if not p_q_periods and p_items:
         p_q_periods = (p_items[0].get("detail") or {}).get("q_periods") or []
     p_skip = {
-        "ts_code", "act_ent_type", "fin_period", "updated_at", "detail",
+        "ts_code", "act_ent_type", "updated_at", "detail", "org_code",
         "total_score", "grade", "s_cash", "s_flow", "s_behavior", "s_yield", "s_gov", "s_window", "pitch_points",
     }
-    p_fields = [k for k in p_items[0].keys() if k not in p_skip] + ["q_cash_yi"] if p_items else []
+    p_fields = [k for k in p_items[0].keys() if k not in p_skip] + ["q_cash_yi", "q_periods_row"] if p_items else []
     p_rows = []
     for it in p_items:
-        row_arr = [it.get(k) for k in p_fields[:-1]]
-        row_arr.append((it.get("detail") or {}).get("q_cash_yi") or [])
+        row_arr = [it.get(k) for k in p_fields[:-2]]
+        det = it.get("detail") or {}
+        row_arr.append(det.get("q_cash_yi") or [])
+        qp = det.get("q_periods") or []
+        row_arr.append(qp if qp and qp != p_q_periods else None)
         p_rows.append(row_arr)
     prospect_path = DIST_DATA_DIR / "prospects.json"
     prospect_bytes = json.dumps(

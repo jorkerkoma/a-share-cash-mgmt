@@ -982,8 +982,8 @@
   <div id="view-prospects" class="hidden">
     <div class="p-banner">
       <div>
-        <div class="p-banner-title">💰 A股上市公司经营性现金流排行 <span class="badge" style="background:rgba(16,185,129,.22);color:#d1fae5;border:1px solid rgba(110,231,183,.38);" id="pModelPeriod">财报期 -</span></div>
-        <div class="p-banner-sub">客观财务指标排序（Tushare TTM 财报 + 巨潮自有资金理财公告）· 默认展示已披露自有资金理财的上市公司并按经营性现金流（TTM）降序排列，点击任意表头列可升降序切换，支持一键切全市场非金融 A 股</div>
+        <div class="p-banner-title">💰 中国上市公司经营性现金流排行 <span class="badge" style="background:rgba(16,185,129,.22);color:#d1fae5;border:1px solid rgba(110,231,183,.38);white-space:normal;line-height:1.35;max-width:100%;" id="pModelPeriod">财报期 -</span></div>
+        <div class="p-banner-sub">客观财务指标排序（A股 + 港股 + 美股中概 + 新交所 · 统一汇率折算人民币亿元 · 多地上市自动去重）· 默认展示已披露自有资金理财企业并按经营性现金流（TTM）降序排列，支持一键按上市地切换</div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="btn btn-emerald btn-sm" onclick="exportProspectsExcel()">导出当前排行 Excel</button>
@@ -1012,13 +1012,22 @@
         <div class="p-mini-s">未来60天存续自有理财到期窗口</div>
       </div>
       <div class="p-mini m-cow" data-pk="all_mkt" onclick="setProspectPreset('all_mkt')">
-        <div class="p-mini-k">全市场非金融 A 股</div>
+        <div class="p-mini-k">全市场国内非金融企业（A+港+美+新）</div>
         <div class="p-mini-v" id="pStatAllMkt">-</div>
-        <div class="p-mini-s" id="pStatAllSub">其中 OCF&gt;0 共 - 家 · 点击切全市场</div>
+        <div class="p-mini-s" id="pStatAllSub">其中 OCF&gt;0 共 - 家 · 多地上市已去重</div>
       </div>
     </div>
 
     <div class="panel">
+      <div class="quick-pills" id="prospectMarketPills" style="margin-bottom:7px;">
+        <span style="font-size:12px;color:var(--muted);font-weight:600;">上市地：</span>
+        <button class="p-pill active" data-pm="all" onclick="setProspectMarket('all')">全部市场(去重) <span id="pmCntAll" style="opacity:.78;font-weight:500;"></span></button>
+        <button class="p-pill" data-pm="A股" onclick="setProspectMarket('A股')">A股 <span id="pmCntA" style="opacity:.78;font-weight:500;"></span></button>
+        <button class="p-pill" data-pm="港股" onclick="setProspectMarket('港股')">港股 <span id="pmCntHK" style="opacity:.78;font-weight:500;"></span></button>
+        <button class="p-pill" data-pm="美股" onclick="setProspectMarket('美股')">美股中概 <span id="pmCntUS" style="opacity:.78;font-weight:500;"></span></button>
+        <button class="p-pill" data-pm="新交所" onclick="setProspectMarket('新交所')">新交所 <span id="pmCntSG" style="opacity:.78;font-weight:500;"></span></button>
+        <button class="p-pill" data-pm="overseas" onclick="setProspectMarket('overseas')">🌏 海外中资合集(去重) <span id="pmCntOv" style="opacity:.78;font-weight:500;"></span></button>
+      </div>
       <div class="quick-pills" id="prospectQuickPills">
         <span style="font-size:12px;color:var(--muted);font-weight:600;">排行范围：</span>
         <button class="p-pill active" data-pp="own" onclick="setProspectPreset('own')">自有资金理财（默认）</button>
@@ -1026,7 +1035,7 @@
         <button class="p-pill" data-pp="own_priv" onclick="setProspectPreset('own_priv')">自有理财 + 民营企业</button>
         <button class="p-pill" data-pp="own_cs2" onclick="setProspectPreset('own_cs2')">自有理财 + 短债比≥2</button>
         <button class="p-pill p-warn" data-pp="own_exp60" onclick="setProspectPreset('own_exp60')">🔥 自有理财 + 60天到期</button>
-        <button class="p-pill" data-pp="all_mkt" onclick="setProspectPreset('all_mkt')">全市场非金融 A 股</button>
+        <button class="p-pill" data-pp="all_mkt" onclick="setProspectPreset('all_mkt')">全市场企业（含港美新）</button>
         <button class="p-pill" data-pp="followed" onclick="setProspectPreset('followed')">♥ 已关注公司</button>
       </div>
 
@@ -1421,6 +1430,7 @@ const state = {
   prospectItems: [],
   prospectMap: new Map(),
   prospectPreset: 'own',
+  prospectMarket: 'all',
   prospectSortBy: 'ocf_latest_yi',
   prospectSortDir: 'desc',
   prospectFiltered: [],
@@ -3442,10 +3452,13 @@ function decodeProspectPayload(data) {
     const fp = data.fin_period || (data.summary && data.summary.fin_period) || '';
     const qPeriods = data.q_periods || [];
     return data.rows.map(arr => {
-      const o = { fin_period: fp };
+      const o = { fin_period: fp, exchange_region: 'A股', fin_currency: 'CNY', fx_to_cny: 1.0, dual_markets: '', is_primary_listing: 1, primary_sec_code: '', data_source: 'tushare' };
       for (let i = 0; i < flds.length; i++) o[flds[i]] = arr[i];
-      o.detail = { q_periods: qPeriods, q_cash_yi: o.q_cash_yi || [] };
+      if (!o.fin_period) o.fin_period = fp;
+      if (!o.exchange_region) o.exchange_region = 'A股';
+      o.detail = { q_periods: o.q_periods_row || qPeriods, q_cash_yi: o.q_cash_yi || [] };
       delete o.q_cash_yi;
+      delete o.q_periods_row;
       return o;
     });
   }
@@ -3493,9 +3506,14 @@ async function loadProspects() {
     }
     state.prospectSummary = data.summary || {};
     state.prospectItems = decodeProspectPayload(data).map(it => {
+      it.exchange_region = it.exchange_region || 'A股';
+      it.is_primary_listing = (it.is_primary_listing === 0 || it.is_primary_listing === false) ? 0 : 1;
+      it.fin_currency = it.fin_currency || 'CNY';
+      it.dual_markets = it.dual_markets || '';
       it._psearch = [
-        it.sec_code, it.sec_name, it.company_name, it.province, it.city,
-        it.industry, it.act_name, it.own_top_insts, it.credit_banks
+        it.sec_code, it.sec_name, it.company_name, it.market, it.exchange_region,
+        it.dual_markets, it.province, it.city, it.industry, it.act_name,
+        it.own_top_insts, it.credit_banks
       ].filter(Boolean).join('|').toLowerCase();
       return it;
     });
@@ -3513,11 +3531,21 @@ async function loadProspects() {
   }
 }
 
+function _matchesProspectMarket(it, mkt) {
+  if (!mkt || mkt === 'all') return it.is_primary_listing !== 0;
+  if (mkt === 'overseas') return it.exchange_region !== 'A股' && it.is_primary_listing !== 0;
+  return it.exchange_region === mkt;
+}
+
 function _getProspectScopeItems() {
   const preset = state.prospectPreset || 'own';
-  if (preset === 'all_mkt') return state.prospectItems;
-  if (preset === 'followed') return state.prospectItems.filter(it => state.followedCodes.has(it.sec_code));
-  return state.prospectItems.filter(it => !!it.has_own_fund);
+  const mkt = state.prospectMarket || 'all';
+  return state.prospectItems.filter(it => {
+    if (!_matchesProspectMarket(it, mkt)) return false;
+    if (preset === 'all_mkt') return true;
+    if (preset === 'followed') return state.followedCodes.has(it.sec_code);
+    return !!it.has_own_fund;
+  });
 }
 
 function hydrateProspectOverviewAndSelects() {
@@ -3527,8 +3555,13 @@ function hydrateProspectOverviewAndSelects() {
   const own2yr = s.own_ocf_2yr_cnt ?? state.prospectItems.filter(x => x.has_own_fund && x.ocf_latest_yi > 0 && x.ocf_2yr_pos).length;
   const ownPriv = s.own_priv_cnt ?? state.prospectItems.filter(x => x.has_own_fund && x.ent_category === '民营企业').length;
   const ownExp60 = s.own_exp60_cnt ?? state.prospectItems.filter(x => x.has_own_fund && (x.expiring_60d_cnt || 0) > 0).length;
-  const allTotal = s.total ?? state.prospectItems.length;
-  const allOcfPos = s.all_ocf_pos_cnt ?? state.prospectItems.filter(x => x.ocf_latest_yi > 0).length;
+  const allTotal = s.total ?? state.prospectItems.filter(x => x.is_primary_listing !== 0).length;
+  const allOcfPos = s.all_ocf_pos_cnt ?? state.prospectItems.filter(x => x.is_primary_listing !== 0 && x.ocf_latest_yi > 0).length;
+  const aCnt = s.a_cnt ?? state.prospectItems.filter(x => x.exchange_region === 'A股').length;
+  const hkCnt = s.hk_cnt ?? state.prospectItems.filter(x => x.exchange_region === '港股').length;
+  const usCnt = s.us_cnt ?? state.prospectItems.filter(x => x.exchange_region === '美股').length;
+  const sgCnt = s.sg_cnt ?? state.prospectItems.filter(x => x.exchange_region === '新交所').length;
+  const ovPrim = s.overseas_primary_cnt ?? state.prospectItems.filter(x => x.exchange_region !== 'A股' && x.is_primary_listing !== 0).length;
 
   document.getElementById('pStatOwn').textContent = fmtInt(ownCnt);
   document.getElementById('pStatOwnSub').textContent = `其中 OCF>0 共 ${fmtInt(ownOcfPos)} 家 · 仅看有自有理财`;
@@ -3536,14 +3569,26 @@ function hydrateProspectOverviewAndSelects() {
   document.getElementById('pStatOwnPriv').textContent = fmtInt(ownPriv);
   document.getElementById('pStatOwnExp60').textContent = fmtInt(ownExp60);
   document.getElementById('pStatAllMkt').textContent = fmtInt(allTotal);
-  document.getElementById('pStatAllSub').textContent = `其中 OCF>0 共 ${fmtInt(allOcfPos)} 家 · 点击切全市场`;
+  document.getElementById('pStatAllSub').textContent = ovPrim > 0
+    ? `A股 ${fmtInt(aCnt)} · 港/美/新 ${fmtInt(ovPrim)}(去重) · OCF>0共${fmtInt(allOcfPos)}家`
+    : `其中 OCF>0 共 ${fmtInt(allOcfPos)} 家 · 点击切全市场`;
+
+  const setTxt = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+  setTxt('pmCntAll', fmtInt(allTotal));
+  setTxt('pmCntA', fmtInt(aCnt));
+  setTxt('pmCntHK', fmtInt(hkCnt));
+  setTxt('pmCntUS', fmtInt(usCnt));
+  setTxt('pmCntSG', fmtInt(sgCnt));
+  setTxt('pmCntOv', fmtInt(ovPrim));
 
   const pBadge = document.getElementById('badgeProspects');
   if (pBadge) {
     pBadge.textContent = fmtInt(ownCnt);
-    pBadge.title = `已披露自有资金理财 ${fmtInt(ownCnt)} 家（默认视图）· 全市场非金融 A 股 ${fmtInt(allTotal)} 家`;
+    pBadge.title = `已披露自有资金理财 ${fmtInt(ownCnt)} 家（默认视图）· A+港+美+新去重共 ${fmtInt(allTotal)} 家`;
   }
-  document.getElementById('pModelPeriod').textContent = `财报期 ${s.fin_period || '-'} · 自有理财 ${fmtInt(ownCnt)} 家 / 全市场 ${fmtInt(allTotal)} 家`;
+  document.getElementById('pModelPeriod').textContent = ovPrim > 0
+    ? `A股 ${s.fin_period || '-'} + 港美新 · 全部 ${fmtInt(allTotal)} 家(去重)`
+    : `财报期 ${s.fin_period || '-'} · 自有理财 ${fmtInt(ownCnt)} 家 / 全市场 ${fmtInt(allTotal)} 家`;
 
   syncProspectFilterOptions();
 }
@@ -3627,10 +3672,31 @@ function onProspectMobileSortChange() {
   renderProspects(true);
 }
 
+function setProspectMarket(mkt) {
+  state.prospectMarket = mkt || 'all';
+  document.querySelectorAll('#prospectMarketPills .p-pill').forEach(b => b.classList.toggle('active', b.dataset.pm === state.prospectMarket));
+  // Selecting HK / US / SG / Overseas auto-switches preset to all_mkt so user immediately sees all overseas companies
+  const isOvOnly = ['港股', '美股', '新交所', 'overseas'].includes(state.prospectMarket);
+  const isOwnPreset = ['own', 'own_2yr', 'own_priv', 'own_cs2', 'own_exp60'].includes(state.prospectPreset);
+  if (isOvOnly && isOwnPreset) {
+    state.prospectPreset = 'all_mkt';
+    document.querySelectorAll('#prospectQuickPills .p-pill').forEach(b => b.classList.toggle('active', b.dataset.pp === 'all_mkt'));
+    document.querySelectorAll('#prospectMiniGrid .p-mini').forEach(c => c.classList.toggle('active', c.dataset.pk === 'all_mkt'));
+  }
+  if (state.prospectLoaded) syncProspectFilterOptions();
+  renderProspects(true);
+}
+
 function setProspectPreset(key) {
   state.prospectPreset = key;
   document.querySelectorAll('#prospectQuickPills .p-pill').forEach(b => b.classList.toggle('active', b.dataset.pp === key));
   document.querySelectorAll('#prospectMiniGrid .p-mini').forEach(c => c.classList.toggle('active', c.dataset.pk === key));
+  // Switching back to an A-share own-fund preset resets overseas-only market filter
+  const isOwnPreset = ['own', 'own_2yr', 'own_priv', 'own_cs2', 'own_exp60'].includes(key);
+  if (isOwnPreset && ['港股', '美股', '新交所', 'overseas'].includes(state.prospectMarket)) {
+    state.prospectMarket = 'all';
+    document.querySelectorAll('#prospectMarketPills .p-pill').forEach(b => b.classList.toggle('active', b.dataset.pm === 'all'));
+  }
   if (state.prospectLoaded) syncProspectFilterOptions();
   renderProspects(true);
 }
@@ -3643,6 +3709,8 @@ function resetProspectFilters() {
   document.getElementById('pf_min_cash').value = '0';
   const chk = document.getElementById('pf_no_red');
   if (chk) chk.checked = false;
+  state.prospectMarket = 'all';
+  document.querySelectorAll('#prospectMarketPills .p-pill').forEach(b => b.classList.toggle('active', b.dataset.pm === 'all'));
   state.prospectSortBy = 'ocf_latest_yi';
   state.prospectSortDir = 'desc';
   updateProspectSortIndicators();
@@ -3660,8 +3728,10 @@ function getFilteredProspects() {
   const minCs = document.getElementById('pf_min_cs').value;
   const noRed = !!(document.getElementById('pf_no_red') && document.getElementById('pf_no_red').checked);
   const preset = state.prospectPreset || 'own';
+  const mkt = state.prospectMarket || 'all';
 
   const list = state.prospectItems.filter(it => {
+    if (!_matchesProspectMarket(it, mkt)) return false;
     const hasRed = Array.isArray(it.red_flags) && it.red_flags.length > 0;
     if (noRed && hasRed) return false;
 
@@ -3736,28 +3806,43 @@ function _ocfColorClass(v) {
   return Number(v) > 0 ? 'ocf-pos' : 'ocf-neg';
 }
 
+function _marketBadgeHtml(it) {
+  const rg = it.exchange_region || 'A股';
+  let b = '';
+  if (rg === '港股') b = '<span class="p-chip pc-down" style="margin-left:3px;">港股</span>';
+  else if (rg === '美股') b = '<span class="p-chip pc-own" style="margin-left:3px;">美股</span>';
+  else if (rg === '新交所') b = '<span class="p-chip pc-cow" style="margin-left:3px;">新交所</span>';
+  if (it.dual_markets) {
+    b += `<span class="p-chip pc-exp" style="margin-left:2px;" title="多地上市主体（全市场视图已自动合并去重，单市场视图可独立查看）">${esc(it.dual_markets)}</span>`;
+  }
+  return b;
+}
+
 function renderProspectRowsHtml(items, startIdx) {
   return items.map((it, idx) => {
     const rank = startIdx + idx + 1;
     const isF = state.followedCodes.has(it.sec_code);
+    const isOv = it.exchange_region && it.exchange_region !== 'A股';
     const entCls = it.ent_category === '民营企业' ? 'pc-priv' : 'pc-soe';
     const ocfCls = _ocfColorClass(it.ocf_latest_yi);
     const fcfCls = _ocfColorClass(it.fcf_latest_yi);
+    const mktBadge = _marketBadgeHtml(it);
 
     const ocf2yrBadge = (it.ocf_2yr_pos && it.ocf_latest_yi > 0)
       ? '<span class="p-chip pc-priv">连续2年正</span>'
       : (it.ocf_2yr_pos ? '<span class="p-chip pc-soe" title="近2年年报经营性现金流均为正，最新TTM转负">年报2连正</span>' : '');
     const ocfRatioTxt = (it.ocf_to_profit !== null && it.ocf_to_profit !== undefined)
-      ? `OCF/扣非 ${Number(it.ocf_to_profit).toFixed(2)}x`
-      : (it.dedt_profit_yi !== null ? `扣非 ${fmtNum(it.dedt_profit_yi, 1)}亿` : '');
+      ? `OCF/净利 ${Number(it.ocf_to_profit).toFixed(2)}x`
+      : (it.dedt_profit_yi !== null ? `净利 ${fmtNum(it.dedt_profit_yi, 1)}亿` : '');
 
     const fcfSub = it.cip_ratio_pct !== null && it.cip_ratio_pct !== undefined
       ? `在建占比 ${it.cip_ratio_pct}%`
-      : '';
+      : (isOv && it.fin_period ? `财报期 ${it.fin_period}` : '');
 
     const cashSubParts = [];
     if (it.trough_cash_yi !== null && it.trough_cash_yi !== undefined) cashSubParts.push(`谷底 ${fmtNum(it.trough_cash_yi, 2)}亿`);
     if (it.parent_cash_pct !== null && it.parent_cash_pct !== undefined) cashSubParts.push(`母公司 ${it.parent_cash_pct}%`);
+    if (isOv && it.fin_currency && it.fin_currency !== 'CNY') cashSubParts.push(`原币 ${it.fin_currency}→CNY`);
     const cashSub = cashSubParts.join(' · ');
 
     const csTxt = _fmtCsRatio(it.cash_short_debt_ratio);
@@ -3784,6 +3869,13 @@ function renderProspectRowsHtml(items, startIdx) {
         <span class="sub-meta">${esc(it.own_top_insts || it.own_inst_tiers || '自有资金理财')}${esc(dTxt)}</span>`;
     } else if (it.only_raise_fund) {
       ownHtml = `<span class="p-chip pc-soe">仅募集资金理财</span>`;
+    } else if (isOv) {
+      const primObj = it.primary_sec_code ? state.prospectMap.get(it.primary_sec_code) : null;
+      if (primObj && primObj.has_own_fund) {
+        ownHtml = `<span class="click-link" style="font-size:11.5px;" onclick="openProspectDetail('${esc(primObj.sec_code)}')">见A股主体(${fmtInt(primObj.own_deal_count || 0)}笔) ↗</span>`;
+      } else {
+        ownHtml = `<span style="color:#64748b;font-size:11.5px;">海外财报已入库</span><span class="sub-meta">海外理财公告待二期接入</span>`;
+      }
     } else {
       ownHtml = `<span style="color:#94a3b8;font-size:11.5px;">暂未披露自有理财</span>`;
     }
@@ -3800,8 +3892,9 @@ function renderProspectRowsHtml(items, startIdx) {
         <div class="comp-cell-row">
           <div class="comp-cell-main">
             <span class="click-link comp-short" onclick="openProspectDetail('${esc(it.sec_code)}')">${esc(it.sec_name)}</span>
-            <span class="p-chip ${entCls}" style="margin-left:4px;">${esc(it.ent_category || '-')}</span>
-            <span class="sub-meta">${esc(it.sec_code)} · ${esc(it.province || '')}${it.city && !it.city.startsWith(it.province || '__') ? '·' + esc(it.city) : ''} · ${esc(it.industry || '')}</span>
+            ${mktBadge}
+            <span class="p-chip ${entCls}" style="margin-left:2px;">${esc(it.ent_category || '-')}</span>
+            <span class="sub-meta">${esc(it.sec_code)}${it.province ? ' · ' + esc(it.province) + (it.city && !it.city.startsWith(it.province) ? '·' + esc(it.city) : '') : ''}${it.industry ? ' · ' + esc(it.industry) : ''}</span>
             ${rFlags ? `<div style="margin-top:2px;">${rFlags}</div>` : ''}
           </div>
           <button type="button" class="heart-btn ${isF ? 'active' : ''}" data-code="${esc(it.sec_code)}" data-name="${esc(it.sec_name)}" title="${isF ? '取消关注' : '关注该公司'}" onclick="toggleFollowCompany(event, this)">${HEART_SVG}</button>
@@ -3842,13 +3935,15 @@ function renderProspectMobileHtml(items, startIdx) {
   return items.map((it, idx) => {
     const rank = startIdx + idx + 1;
     const isF = state.followedCodes.has(it.sec_code);
+    const isOv = it.exchange_region && it.exchange_region !== 'A股';
     const ocfHeroCls = (it.ocf_latest_yi === null || it.ocf_latest_yi === undefined || it.ocf_latest_yi === 0)
       ? 'ocf-hero-zero'
       : (it.ocf_latest_yi > 0 ? 'ocf-hero-pos' : 'ocf-hero-neg');
     const rFlags = (it.red_flags || []).slice(0, 2).map(x => `<span class="p-chip pc-red">${esc(x)}</span>`).join('');
+    const mktBadge = _marketBadgeHtml(it);
     const ownTag = it.has_own_fund
       ? `<span class="p-chip pc-own">自有理财 ${fmtInt(it.own_deal_count || 0)}笔${it.own_recent_yield_pct !== null ? ` · 近半年${it.own_recent_yield_pct}%` : ''}</span>`
-      : (it.only_raise_fund ? '<span class="p-chip pc-soe">仅募集理财</span>' : '');
+      : (it.only_raise_fund ? '<span class="p-chip pc-soe">仅募集理财</span>' : (isOv && it.fin_currency && it.fin_currency !== 'CNY' ? `<span class="p-chip pc-soe">原币 ${esc(it.fin_currency)}→CNY</span>` : ''));
     const ocf2yrTag = (it.ocf_2yr_pos && it.ocf_latest_yi > 0)
       ? '<span class="p-chip pc-priv">连续2年OCF正</span>'
       : '';
@@ -3861,18 +3956,19 @@ function renderProspectMobileHtml(items, startIdx) {
           </div>
           <div class="m-comp-sub">
             <span>${esc(it.sec_code)} · ${esc(it.ent_category || '-')} · ${esc(it.industry || '')}</span>
+            ${mktBadge}
             ${it.province ? `<span class="m-region-chip">${esc(it.province)}${it.city && !it.city.startsWith(it.province) ? '·' + esc(it.city) : ''}</span>` : ''}
           </div>
         </div>
         <div class="m-badges">
-          <span class="ocf-hero-pill ${ocfHeroCls}" onclick="openProspectDetail('${esc(it.sec_code)}')" title="经营性现金流 TTM">OCF ${_fmtSignedYi(it.ocf_latest_yi, 2)}亿</span>
+          <span class="ocf-hero-pill ${ocfHeroCls}" onclick="openProspectDetail('${esc(it.sec_code)}')" title="经营性现金流 TTM（人民币亿元）">OCF ${_fmtSignedYi(it.ocf_latest_yi, 2)}亿</span>
         </div>
       </div>
       <div class="m-grid" style="margin-top:8px;">
         <div><span class="m-k">自由现金流 FCF</span><span class="m-v ${_ocfColorClass(it.fcf_latest_yi)}">${_fmtSignedYi(it.fcf_latest_yi, 2)} 亿</span></div>
         <div><span class="m-k">最新 / 谷底现金</span><span class="m-v">${fmtNum(it.latest_cash_yi, 1)} / ${fmtNum(it.trough_cash_yi, 1)} 亿</span></div>
         <div><span class="m-k">现金短债比</span><span class="m-v">${esc(_fmtCsRatio(it.cash_short_debt_ratio))}</span></div>
-        <div><span class="m-k">60天自有到期</span><span class="m-v" style="color:${it.expiring_60d_cnt > 0 ? '#b45309' : 'var(--muted)'};">${it.expiring_60d_cnt > 0 ? `${it.expiring_60d_cnt}笔 (${fmtNum(it.expiring_60d_wan, 0)}万)` : '无'}</span></div>
+        <div><span class="m-k">${isOv ? '财报期 / 原币' : '60天自有到期'}</span><span class="m-v" style="color:${!isOv && it.expiring_60d_cnt > 0 ? '#b45309' : 'var(--muted)'};">${isOv ? `${esc(it.fin_period || '-')} · ${esc(it.fin_currency || 'CNY')}` : (it.expiring_60d_cnt > 0 ? `${it.expiring_60d_cnt}笔 (${fmtNum(it.expiring_60d_wan, 0)}万)` : '无')}</span></div>
         <div class="m-kv-full">${ocf2yrTag}${ownTag}${rFlags}</div>
         ${it.own_top_insts ? `<div class="m-kv-full" style="font-size:11.5px;color:var(--muted);">常用机构：${esc(it.own_top_insts)}</div>` : ''}
       </div>
@@ -3940,6 +4036,7 @@ function loadMoreProspects() {
 function openProspectDetail(code) {
   const it = state.prospectMap.get(code);
   if (!it) return;
+  const isOv = it.exchange_region && it.exchange_region !== 'A股';
   const d = it.detail || {};
   const qPeriods = d.q_periods || [];
   const qCash = d.q_cash_yi || [];
@@ -3947,7 +4044,12 @@ function openProspectDetail(code) {
 
   const ownStatusChip = it.has_own_fund
     ? `<span class="p-chip pc-own">已披露自有理财 (${fmtInt(it.own_deal_count || 0)}笔)</span>`
-    : (it.only_raise_fund ? '<span class="p-chip pc-soe">仅募集资金理财</span>' : '<span class="p-chip pc-soe">暂未披露自有理财</span>');
+    : (it.only_raise_fund ? '<span class="p-chip pc-soe">仅募集资金理财</span>' : (isOv ? '<span class="p-chip pc-soe">海外财报已入库(公告待二期)</span>' : '<span class="p-chip pc-soe">暂未披露自有理财</span>'));
+  const mktBadge = _marketBadgeHtml(it);
+  const primTarget = it.primary_sec_code && state.prospectMap.has(it.primary_sec_code) ? state.prospectMap.get(it.primary_sec_code) : null;
+  const ccyNote = isOv
+    ? ` · 原财报币种 ${esc(it.fin_currency || 'CNY')}${it.fin_currency && it.fin_currency !== 'CNY' ? ` (1=${Number(it.fx_to_cny || 1).toFixed(4)} CNY)` : ''} · 统一折算人民币亿元`
+    : '';
 
   const redHtml = (it.red_flags && it.red_flags.length)
     ? `<div class="p-red-box"><strong>⚠ 客观财务/合规风险提示：</strong>${it.red_flags.map(x => `<span class="p-chip pc-red">${esc(x)}</span>`).join(' ')}</div>`
@@ -3961,13 +4063,14 @@ function openProspectDetail(code) {
   const body = `
     <div class="p-modal-head">
       <div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <h3 style="margin:0;font-size:17px;color:var(--navy);">${esc(it.sec_name)} <span style="font-size:13px;color:var(--muted);font-weight:500;">${esc(it.sec_code)} · ${esc(it.market)}</span></h3>
+          ${mktBadge}
           <span class="p-chip ${it.ent_category === '民营企业' ? 'pc-priv' : 'pc-soe'}">${esc(it.ent_category || '-')}</span>
           ${ownStatusChip}
         </div>
         <div style="font-size:12px;color:var(--muted);margin-top:4px;">
-          ${esc(it.company_name)} · ${esc(it.province || '')}${it.city && !it.city.startsWith(it.province || '__') ? '·' + esc(it.city) : ''} · ${esc(it.industry || '')} · 实控人：${esc(it.act_name || '无/未披露')}${it.soe_minor_pct > 0 ? `（前十大含国资约 ${it.soe_minor_pct}%）` : ''}
+          ${esc(it.company_name)}${it.province ? ' · ' + esc(it.province) + (it.city && !it.city.startsWith(it.province) ? '·' + esc(it.city) : '') : ''}${it.industry ? ' · ' + esc(it.industry) : ''}${!isOv ? ` · 实控人：${esc(it.act_name || '无/未披露')}${it.soe_minor_pct > 0 ? `（前十大含国资约 ${it.soe_minor_pct}%）` : ''}` : ccyNote}
         </div>
       </div>
       <button class="btn btn-outline btn-sm" onclick="closeProspectModal()">关闭 ×</button>
@@ -3977,17 +4080,17 @@ function openProspectDetail(code) {
       <div class="p-kpi-box">
         <div class="p-kpi-k">经营性现金流 OCF (TTM)</div>
         <div class="p-kpi-v ${ocfCls}">${_fmtSignedYi(it.ocf_latest_yi, 2)} 亿</div>
-        <div class="p-kpi-s">${it.ocf_2yr_pos ? '近2年年报持续为正' : '近2年年报非连正'}${it.ocf_to_profit !== null ? ` · OCF/扣非 ${Number(it.ocf_to_profit).toFixed(2)}x` : ''}</div>
+        <div class="p-kpi-s">${it.ocf_2yr_pos ? '近2年年报持续为正' : '近2年年报非连正'}${it.ocf_to_profit !== null ? ` · OCF/净利 ${Number(it.ocf_to_profit).toFixed(2)}x` : ''}</div>
       </div>
       <div class="p-kpi-box">
         <div class="p-kpi-k">自由现金流 FCF (TTM)</div>
         <div class="p-kpi-v ${fcfCls}">${_fmtSignedYi(it.fcf_latest_yi, 2)} 亿</div>
-        <div class="p-kpi-s">扣非净利 ${it.dedt_profit_yi !== null ? fmtNum(it.dedt_profit_yi, 2) + '亿' : '-'} · 净利率 ${it.net_margin_pct !== null ? it.net_margin_pct + '%' : '-'}</div>
+        <div class="p-kpi-s">净利 ${it.dedt_profit_yi !== null ? fmtNum(it.dedt_profit_yi, 2) + '亿' : '-'} · 净利率 ${it.net_margin_pct !== null ? it.net_margin_pct + '%' : '-'}</div>
       </div>
       <div class="p-kpi-box">
         <div class="p-kpi-k">最新账面现金（${esc(it.fin_period || '')}）</div>
         <div class="p-kpi-v">${fmtNum(it.latest_cash_yi, 2)} 亿</div>
-        <div class="p-kpi-s">4季谷底 ${fmtNum(it.trough_cash_yi, 2)} 亿 · 母公司 ${it.parent_cash_pct !== null ? it.parent_cash_pct + '%' : '-'}</div>
+        <div class="p-kpi-s">多期谷底 ${fmtNum(it.trough_cash_yi, 2)} 亿${it.parent_cash_pct !== null ? ` · 母公司 ${it.parent_cash_pct}%` : (isOv ? ` · 原币 ${esc(it.fin_currency || 'CNY')}` : '')}</div>
       </div>
       <div class="p-kpi-box">
         <div class="p-kpi-k">现金短债比</div>
@@ -3997,40 +4100,46 @@ function openProspectDetail(code) {
     </div>
     <div class="p-sec-grid">
       <div class="p-sec-card">
-        <h4>一、经营造血与盈利质量（TTM）</h4>
+        <h4>一、经营造血与盈利质量（TTM · 人民币）</h4>
         <div class="p-kv-row"><span>经营性现金流净额 OCF (TTM)</span><span>${it.ocf_latest_yi !== null ? _fmtSignedYi(it.ocf_latest_yi, 2) + ' 亿元' : '-'}</span></div>
         <div class="p-kv-row"><span>近2年年报 OCF 连续为正</span><span>${it.ocf_2yr_pos ? '是（近2年年报均为正）' : '否'}</span></div>
-        <div class="p-kv-row"><span>现金含量（OCF / 扣非净利）</span><span>${it.ocf_to_profit !== null ? Number(it.ocf_to_profit).toFixed(2) + 'x' : '-'}</span></div>
+        <div class="p-kv-row"><span>现金含量（OCF / 净利）</span><span>${it.ocf_to_profit !== null ? Number(it.ocf_to_profit).toFixed(2) + 'x' : '-'}</span></div>
         <div class="p-kv-row"><span>自由现金流 FCF (TTM)</span><span>${it.fcf_latest_yi !== null ? _fmtSignedYi(it.fcf_latest_yi, 2) + ' 亿元' : '-'}</span></div>
         <div class="p-kv-row"><span>在建工程占总资产比</span><span>${it.cip_ratio_pct !== null ? it.cip_ratio_pct + '%' : '-'}</span></div>
-        <div class="p-kv-row"><span>扣非净利润 (TTM) / 销售净利率</span><span>${it.dedt_profit_yi !== null ? fmtNum(it.dedt_profit_yi, 2) + ' 亿' : '-'} / ${it.net_margin_pct !== null ? it.net_margin_pct + '%' : '-'}</span></div>
-        <div class="p-kv-row"><span>现金循环周期 CCC（类型）</span><span>${it.ccc_days !== null ? Math.round(it.ccc_days) + '天' : '-'}（${esc(it.ccc_type || '正常')}）</span></div>
+        <div class="p-kv-row"><span>净利润 (TTM) / 销售净利率</span><span>${it.dedt_profit_yi !== null ? fmtNum(it.dedt_profit_yi, 2) + ' 亿' : '-'} / ${it.net_margin_pct !== null ? it.net_margin_pct + '%' : '-'}</span></div>
+        <div class="p-kv-row"><span>现金循环周期 CCC（类型）</span><span>${it.ccc_days !== null ? Math.round(it.ccc_days) + '天' : '-'}（${esc(it.ccc_type || (isOv ? '海外财报未拆' : '正常'))}）</span></div>
         <div class="p-kv-row"><span>应付周转天数 DPO / 同比变化</span><span>${it.dpo_days !== null ? Math.round(it.dpo_days) + '天' : '-'} / ${it.dpo_yoy_chg !== null ? (it.dpo_yoy_chg > 0 ? '+' : '') + it.dpo_yoy_chg + '天' : '-'}</span></div>
       </div>
       <div class="p-sec-card">
-        <h4>二、现金底仓与母公司结构（${esc(it.fin_period || '')}）</h4>
-        <div class="p-kv-row"><span>最新账面现金（货币+交易金融）</span><span>${fmtNum(it.latest_cash_yi, 2)} 亿元</span></div>
-        <div class="p-kv-row"><span>近4季谷底可动用现金</span><span>${fmtNum(it.trough_cash_yi, 2)} 亿元</span></div>
+        <h4>二、现金底仓与多期结构（${esc(it.fin_period || '')}）</h4>
+        <div class="p-kv-row"><span>最新账面现金（货币+短期存款/投资）</span><span>${fmtNum(it.latest_cash_yi, 2)} 亿元</span></div>
+        <div class="p-kv-row"><span>多期谷底可动用现金</span><span>${fmtNum(it.trough_cash_yi, 2)} 亿元</span></div>
         <div class="p-kv-row"><span>受限/非活期资金代理</span><span>${fmtNum(it.restricted_proxy_yi, 2)} 亿元</span></div>
-        <div class="p-kv-row"><span>跨科目隐藏存单代理</span><span>${fmtNum(it.hidden_cd_yi, 2)} 亿元</span></div>
+        <div class="p-kv-row"><span>中长期定期/隐藏存单代理</span><span>${fmtNum(it.hidden_cd_yi, 2)} 亿元</span></div>
         <div class="p-kv-row"><span>母公司单体现金 / 占比（${esc(it.parent_period || '-')}）</span><span>${it.parent_cash_yi !== null ? `${fmtNum(it.parent_cash_yi, 2)} 亿 (${it.parent_cash_pct ?? '-'}%)` : '未披露'}</span></div>
         <div class="p-kv-row"><span>母公司单体净现金（扣母公司短债）</span><span>${it.parent_net_cash_yi !== null ? fmtNum(it.parent_net_cash_yi, 2) + ' 亿元' : '-'}</span></div>
-        <div class="p-kv-row"><span>母公司对外担保核查</span><span>${esc(it.guarantee_risk || '未核验')}${it.guarantee_note ? ' · ' + esc(it.guarantee_note) : ''}</span></div>
-        <div class="p-kv-row"><span>4季现金曲线</span><span style="font-size:11px;font-weight:500;">${esc(qCurve || '-')}</span></div>
+        <div class="p-kv-row"><span>${isOv ? '原财报币种 / 折算汇率' : '母公司对外担保核查'}</span><span>${isOv ? `${esc(it.fin_currency || 'CNY')} / ${Number(it.fx_to_cny || 1).toFixed(4)}` : `${esc(it.guarantee_risk || '未核验')}${it.guarantee_note ? ' · ' + esc(it.guarantee_note) : ''}`}</span></div>
+        <div class="p-kv-row"><span>多期现金曲线</span><span style="font-size:11px;font-weight:500;">${esc(qCurve || '-')}</span></div>
       </div>
       <div class="p-sec-card">
         <h4>三、负债结构、收益与治理</h4>
         <div class="p-kv-row"><span>现金短债比</span><span>${esc(_fmtCsRatio(it.cash_short_debt_ratio))}</span></div>
         <div class="p-kv-row"><span>短期有息负债 / 总有息负债</span><span>${fmtNum(it.short_debt_yi, 2)} 亿 / ${fmtNum(it.total_interest_debt_yi, 2)} 亿</span></div>
         <div class="p-kv-row"><span>无息经营负债占比（应付+合同负债）</span><span>${it.non_interest_liab_pct !== null ? it.non_interest_liab_pct + '%' : '-'}</span></div>
-        <div class="p-kv-row"><span>综合有息负债融资成本率</span><span>${it.debt_cost_pct !== null ? it.debt_cost_pct + '%' : '无明显有息债'}</span></div>
+        <div class="p-kv-row"><span>综合有息负债融资成本率</span><span>${it.debt_cost_pct !== null ? it.debt_cost_pct + '%' : (isOv ? '-' : '无明显有息债')}</span></div>
         <div class="p-kv-row"><span>清洗后存款/理财隐含年化利率</span><span>${it.implied_yield_pct !== null ? it.implied_yield_pct + '%' : '-'}</span></div>
-        <div class="p-kv-row"><span>纯利息净收入 (扣汇兑, TTM)</span><span>${it.pure_int_net_yi !== null ? (it.pure_int_net_yi > 0 ? '+' : '') + fmtNum(it.pure_int_net_yi, 3) + ' 亿元' : '-'}</span></div>
-        <div class="p-kv-row"><span>有效所得税率 / 亏损抵扣弹性</span><span>${it.eff_tax_rate_pct !== null ? it.eff_tax_rate_pct + '%' : '-'} / ${it.has_loss_carryforward ? '有抵扣弹性' : '常规'}</span></div>
-        <div class="p-kv-row"><span>股权质押率 / 近期回购 / 审计</span><span>${it.pledge_ratio_pct ?? 0}% / ${it.has_buyback ? '有回购' : '无'} / ${esc(it.audit_result || '未核验')}</span></div>
+        <div class="p-kv-row"><span>利息收入 (TTM / 年报)</span><span>${it.pure_int_net_yi !== null ? (it.pure_int_net_yi > 0 ? '+' : '') + fmtNum(it.pure_int_net_yi, 3) + ' 亿元' : '-'}</span></div>
+        <div class="p-kv-row"><span>${isOv ? '数据来源' : '有效所得税率 / 亏损抵扣弹性'}</span><span>${isOv ? esc(it.data_source || '-') : `${it.eff_tax_rate_pct !== null ? it.eff_tax_rate_pct + '%' : '-'} / ${it.has_loss_carryforward ? '有抵扣弹性' : '常规'}`}</span></div>
+        <div class="p-kv-row"><span>${isOv ? '多地上市联动' : '股权质押率 / 近期回购 / 审计'}</span><span>${isOv ? (it.dual_markets ? `${esc(it.dual_markets)}${primTarget ? ` (主主体 ${esc(primTarget.sec_code)})` : ''}` : '单一市场上市') : `${it.pledge_ratio_pct ?? 0}% / ${it.has_buyback ? '有回购' : '无'} / ${esc(it.audit_result || '未核验')}`}</span></div>
       </div>
       <div class="p-sec-card">
         <h4>四、自有资金理财与银行授信</h4>
+        ${isOv ? `
+        <div class="p-kv-row"><span>海外理财公告状态</span><span>二期接入（当前已完成财报与现金流清洗入库）</span></div>
+        <div class="p-kv-row"><span>多地上市标识</span><span>${esc(it.dual_markets || '仅海外上市')}</span></div>
+        ${primTarget ? `<div class="p-kv-row"><span>关联主上市主体</span><span><span class="click-link" onclick="openProspectDetail('${esc(primTarget.sec_code)}')">${esc(primTarget.sec_name)} (${esc(primTarget.sec_code)}) ↗</span></span></div>` : ''}
+        ${primTarget && primTarget.has_own_fund ? `<div class="p-kv-row"><span>关联A股自有理财</span><span>${fmtInt(primTarget.own_deal_count || 0)} 笔 · ${esc(primTarget.own_top_insts || '')}</span></div>` : ''}
+        ` : `
         <div class="p-kv-row"><span>自有资金历史笔数 / 合作机构数</span><span>${it.own_deal_count || 0} 笔 / ${it.own_bank_count || 0} 家</span></div>
         <div class="p-kv-row"><span>历史单笔中位金额 / 偏好持有天数</span><span>${it.own_median_amt_wan ? fmtNum(it.own_median_amt_wan, 0) + ' 万' : '-'} / ${it.own_pref_days ? it.own_pref_days + ' 天' : '-'}</span></div>
         <div class="p-kv-row"><span>近半年自有收益率 / 距2.4%利差</span><span>${it.own_recent_yield_pct !== null ? it.own_recent_yield_pct + '%' : '-'} / ${it.own_yield_gap_bp !== null ? (it.own_yield_gap_bp > 0 ? '+' : '') + it.own_yield_gap_bp + 'BP' : '-'}</span></div>
@@ -4039,9 +4148,11 @@ function openProspectDetail(code) {
         <div class="p-kv-row"><span>未来30天 / 60天自有资金到期</span><span>${it.expiring_30d_cnt || 0}笔(${fmtNum(it.expiring_30d_wan || 0, 0)}万) / ${it.expiring_60d_cnt || 0}笔(${fmtNum(it.expiring_60d_wan || 0, 0)}万)</span></div>
         <div class="p-kv-row"><span>大行/股份行授信核查</span><span>${esc(it.credit_status || '未核验')}${it.credit_banks ? '（' + esc(it.credit_banks) + '）' : ''}</span></div>
         <div class="p-kv-row"><span>最新授信公告原文</span><span>${it.credit_ann_url ? `<a href="${esc(it.credit_ann_url)}" target="_blank" rel="noopener">查看巨潮授信PDF ↗</a>` : '暂无'}</span></div>
+        `}
       </div>
     </div>
     <div class="modal-actions">
+      ${primTarget ? `<button class="btn btn-primary" onclick="openProspectDetail('${esc(primTarget.sec_code)}')">查看主上市主体 (${esc(primTarget.sec_code)}) →</button>` : ''}
       ${(it.has_own_fund || it.only_raise_fund) ? `<button class="btn btn-primary" onclick="closeProspectModal();quickFilterCompany('${esc(it.sec_name)}')">去总表查看全部理财明细 →</button>` : ''}
       <button class="btn btn-outline" onclick="closeProspectModal()">关闭</button>
     </div>`;
@@ -4063,6 +4174,11 @@ function exportProspectsExcel() {
     ['排名', (r, i) => i + 1, true],
     ['股票代码', r => r.sec_code, false],
     ['证券简称', r => r.sec_name, false],
+    ['上市地', r => r.exchange_region || 'A股', false],
+    ['多地上市', r => r.dual_markets || '', false],
+    ['财报期', r => r.fin_period || '', false],
+    ['原财报币种', r => r.fin_currency || 'CNY', false],
+    ['折算人民币汇率', r => r.fx_to_cny ?? 1.0, true],
     ['上市公司全称', r => r.company_name, false],
     ['企业性质', r => r.ent_category, false],
     ['实际控制人', r => r.act_name, false],
@@ -4130,7 +4246,7 @@ function exportProspectsExcel() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `A股经营性现金流排行_${getBjTodayStr(0).replace(/-/g,'')}.xlsx`;
+  a.download = `中国上市公司经营性现金流排行_${getBjTodayStr(0).replace(/-/g,'')}.xlsx`;
   document.body.appendChild(a);
   a.click();
   a.remove();
