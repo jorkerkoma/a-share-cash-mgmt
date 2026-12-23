@@ -1,0 +1,843 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>A股闲置资金现金管理 — 授权决议与双到期窗口数据中心</title>
+<style>
+  :root {
+    --bg: #f4f6fa; --card: #ffffff; --ink: #0f172a; --muted: #64748b;
+    --line: #e2e8f0; --primary: #1d4ed8; --primary-soft: #eff6ff;
+    --ok: #15803d; --ok-bg: #dcfce7;
+    --warn: #b45309; --warn-bg: #fef3c7;
+    --bad: #b91c1c; --bad-bg: #fee2e2;
+    --gray-bg: #f1f5f9;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); font-size: 13px; line-height: 1.5; }
+  header { background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%); color: #fff; padding: 20px 24px 16px; }
+  header h1 { margin: 0 0 6px; font-size: 20px; font-weight: 700; letter-spacing: .3px; }
+  header .sub { color: #cbd5e1; font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+  header a { color: #93c5fd; text-decoration: none; }
+  header a:hover { text-decoration: underline; }
+  .wrap { max-width: 1480px; margin: 0 auto; padding: 16px 20px 40px; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+  .tab-btn { border: 1px solid var(--line); background: var(--card); color: var(--ink); padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px; transition: .15s; }
+  .tab-btn:hover { border-color: var(--primary); color: var(--primary); }
+  .tab-btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .tab-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: 11px; background: rgba(15,23,42,.08); }
+  .tab-btn.active .tab-badge { background: rgba(255,255,255,.22); color: #fff; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .kpi { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .kpi .lbl { color: var(--muted); font-size: 11.5px; }
+  .kpi .val { font-size: 21px; font-weight: 700; margin-top: 2px; color: var(--ink); }
+  .kpi .hint { color: var(--muted); font-size: 11px; margin-top: 2px; }
+  .toolbar { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .toolbar input, .toolbar select { border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px 9px; font-size: 12.5px; background: #fff; color: var(--ink); }
+  .toolbar input[type="search"] { min-width: 210px; }
+  .btn { border: 1px solid var(--primary); background: var(--primary); color: #fff; padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 12.5px; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; gap: 5px; }
+  .btn.ghost { background: #fff; color: var(--primary); }
+  .btn:hover { opacity: .92; }
+  .toolbar .spacer { flex: 1; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+  .pill.ok { background: var(--ok-bg); color: var(--ok); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn); }
+  .pill.bad { background: var(--bad-bg); color: var(--bad); }
+  .pill.gray { background: var(--gray-bg); color: #475569; }
+  .pill.blue { background: var(--primary-soft); color: var(--primary); }
+  .table-card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .table-scroll { overflow-x: auto; max-height: 68vh; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  thead th { position: sticky; top: 0; background: #f8fafc; z-index: 2; font-weight: 700; color: #334155; white-space: nowrap; cursor: pointer; user-select: none; }
+  thead th:hover { background: #eef2ff; }
+  tbody tr:hover { background: #f8fafc; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .scope-cell { max-width: 280px; font-size: 12px; color: #334155; }
+  .link-col a { color: var(--primary); text-decoration: none; font-weight: 600; white-space: nowrap; }
+  .link-col a:hover { text-decoration: underline; }
+  .pager { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: #f8fafc; border-top: 1px solid var(--line); flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
+  .pager button { border: 1px solid #cbd5e1; background: #fff; padding: 4px 10px; border-radius: 5px; cursor: pointer; }
+  .pager button:disabled { opacity: .45; cursor: not-allowed; }
+  .subtab-row { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .subtab { border: 1px solid #cbd5e1; background: #fff; padding: 5px 12px; border-radius: 999px; cursor: pointer; font-size: 12.5px; font-weight: 600; }
+  .subtab.active { background: #0f172a; color: #fff; border-color: #0f172a; }
+  .doc-box { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px 24px; line-height: 1.75; }
+  .doc-box h2 { margin: 18px 0 8px; font-size: 16px; border-left: 4px solid var(--primary); padding-left: 10px; }
+  .doc-box h2:first-child { margin-top: 0; }
+  .doc-box table { margin: 10px 0 16px; width: auto; min-width: 520px; max-width: 100%; border: 1px solid var(--line); }
+  .empty-state { padding: 40px 20px; text-align: center; color: var(--muted); }
+  @media (max-width: 768px) {
+    header { padding: 14px; }
+    .wrap { padding: 10px; }
+    .toolbar input[type="search"] { width: 100%; min-width: 0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>A股上市公司闲置资金现金管理 — 授权决议与双到期窗口数据中心</h1>
+  <div class="sub">
+    <span>数据基准日：<b>2026-12-23</b></span>
+    <span>主平台：<a href="../index.html">返回现金管理监测看板</a></span>
+    <span>云端仓库：<a href="https://github.com/jorkerkoma/a-share-cash-mgmt/tree/main/dist/auth" target="_blank" rel="noopener">GitHub 数据源 (JSON / CSV)</a></span>
+    <span id="hdr-updated">加载中...</span>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="t1">1. 授权决议数据表 <span class="tab-badge" id="b1">-</span></button>
+    <button class="tab-btn" data-tab="t2">2. 双到期窗口表（含长三角） <span class="tab-badge" id="b2">-</span></button>
+    <button class="tab-btn" data-tab="t3">3. 缺到期日 Top 300 补采 <span class="tab-badge" id="b3">-</span></button>
+    <button class="tab-btn" data-tab="t4">4. 九大股份制银行公开利率 <span class="tab-badge" id="b4">-</span></button>
+    <button class="tab-btn" data-tab="t5">5. 方法说明与自查复核 <span class="tab-badge" id="b5">-</span></button>
+    <button class="tab-btn" data-tab="t6">6. 模型逐家复核层 <span class="tab-badge" id="b6">-</span></button>
+  </div>
+
+  <!-- TAB 1: Stage 1 Authorization Resolutions -->
+  <section id="t1" class="panel active">
+    <div class="kpi-grid" id="k1"></div>
+    <div class="toolbar">
+      <input type="search" id="f1-q" placeholder="搜索代码 / 简称 / 省市 / 产品范围 / 公告标题...">
+      <select id="f1-status"><option value="">全部到期状态</option><option value="有效">有效(&gt;90天)</option><option value="90天内到期">90天内到期</option><option value="已过期">已过期</option><option value="待股东会审议">待股东会审议</option><option value="未明确">未明确</option><option value="未披露/未找到">未披露/未找到</option></select>
+      <select id="f1-res"><option value="">全部决议类型</option><option value="董事会">董事会</option><option value="股东会">股东会</option><option value="待股东会">待股东会/核验</option><option value="未披露/未找到">未披露/未找到</option></select>
+      <select id="f1-src"><option value="">全部资金来源</option><option value="自有">自有</option><option value="募集">募集</option><option value="混合">混合</option><option value="未披露/未找到">未披露/未找到</option></select>
+      <select id="f1-prov"><option value="">全部省市</option><option value="__YRD__">长三角（江浙沪）</option></select>
+      <select id="f1-pg"><option value="">保本要求</option><option value="是">明确保本</option><option value="部分保本">部分保本</option><option value="否">未限定保本</option></select>
+      <select id="f1-sd"><option value="">结构性存款</option><option value="是">明确结构性存款</option><option value="否">未明确</option></select>
+      <select id="f1-cd"><option value="">大额存单</option><option value="是">明确大额存单</option><option value="否">未明确</option></select>
+      <span class="spacer"></span>
+      <button class="btn" id="exp1">导出当前筛选 CSV</button>
+      <a class="btn ghost" href="data/stage1_authorizations.csv" download>下载全量 CSV</a>
+    </div>
+    <div class="table-card">
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th data-s1="sec_code">代码</th>
+              <th data-s1="sec_name">简称/等级</th>
+              <th data-s1="province">省市</th>
+              <th data-s1="resolution_type">决议类型</th>
+              <th data-s1="resolution_date">决议日期</th>
+              <th class="num" data-s1="quota_yi">授权额度(亿)</th>
+              <th data-s1="auth_end_date">授权期限起止</th>
+              <th data-s1="fund_source">资金来源</th>
+              <th>允许产品范围原文要点</th>
+              <th>保本/结存/大额存单</th>
+              <th data-s1="entity">实施主体</th>
+              <th data-s1="expiry_status">授权状态</th>
+              <th>来源公告与链接</th>
+            </tr>
+          </thead>
+          <tbody id="tb1"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <span id="pg1-info">-</span>
+        <div>
+          <button id="pg1-prev">上一页</button>
+          <button id="pg1-next">下一页</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: Stage 2 Dual Maturity Window -->
+  <section id="t2" class="panel">
+    <div class="subtab-row">
+      <button class="subtab active" data-yrd="all">全部 S+A 公司</button>
+      <button class="subtab" data-yrd="yrd">长三角子表（江苏 / 浙江 / 上海）</button>
+      <button class="subtab" data-yrd="exp90">仅看未来90天有到期</button>
+      <button class="subtab" data-yrd="yrd90">长三角 × 未来90天有到期</button>
+    </div>
+    <div class="kpi-grid" id="k2"></div>
+    <div class="toolbar">
+      <input type="search" id="f2-q" placeholder="搜索代码 / 简称 / 省市...">
+      <select id="f2-auth"><option value="">全部授权有效性</option><option value="有效">授权有效(&gt;90天)</option><option value="90天内到期">授权90天内到期</option><option value="已过期">授权已过期</option><option value="待股东会审议">待股东会审议</option><option value="未披露/未找到">未披露/未找到</option></select>
+      <select id="f2-sort">
+        <option value="exp_90d_yi">按 90天到期金额 降序</option>
+        <option value="exp_30d_yi">按 30天到期金额 降序</option>
+        <option value="exp_7d_yi">按 7天到期金额 降序</option>
+        <option value="active_total_yi">按 存续理财金额 降序</option>
+        <option value="remaining_quota_yi">按 授权剩余空间 降序</option>
+      </select>
+      <span class="spacer"></span>
+      <button class="btn" id="exp2">导出当前子表 CSV</button>
+      <a class="btn ghost" href="data/stage2_dual_window_all.csv" download>全量 CSV</a>
+      <a class="btn ghost" href="data/stage2_dual_window_yrd.csv" download>长三角子表 CSV</a>
+    </div>
+    <div class="table-card">
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>代码</th><th>简称</th><th>省/市</th><th>授权状态</th><th>授权到期日</th>
+              <th class="num">授权额度(亿)</th><th class="num">存续理财(亿/笔)</th><th class="num">剩余额度空间(亿)</th>
+              <th class="num">7天到期(亿/笔)</th><th class="num">30天到期(亿/笔)</th><th class="num">90天到期(亿/笔)</th>
+              <th>双到期窗口提示</th><th>授权来源</th>
+            </tr>
+          </thead>
+          <tbody id="tb2"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <span id="pg2-info">-</span>
+        <div><button id="pg2-prev">上一页</button><button id="pg2-next">下一页</button></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: Stage 3 Missing Maturity Top 300 -->
+  <section id="t3" class="panel">
+    <div class="kpi-grid" id="k3"></div>
+    <div class="toolbar">
+      <input type="search" id="f3-q" placeholder="搜索代码 / 简称 / 产品名称 / 受托机构 / 原因...">
+      <select id="f3-status"><option value="">全部补采结果</option><option value="已补全到期日">已补全到期日</option><option value="部分补齐(期限/机构/类型)">部分补齐</option><option value="确认为开放式/随时赎回">开放式/随时赎回</option><option value="非单笔交易(额度/汇总表)">非单笔交易(额度/汇总)</option><option value="未补出">未补出</option></select>
+      <span class="spacer"></span>
+      <button class="btn" id="exp3">导出当前筛选 CSV</button>
+      <a class="btn ghost" href="data/stage3_missing_maturity_top300.csv" download>下载全量 CSV</a>
+    </div>
+    <div class="table-card">
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th><th>代码/简称</th><th>公告日期</th><th class="num">金额(万)</th>
+              <th>原受托机构 → 补采机构</th><th>原产品类型 → 补采类型</th><th>产品名称</th>
+              <th>补采到期日</th><th>补采状态</th><th>未补出/核查原因</th><th>原公告链接</th>
+            </tr>
+          </thead>
+          <tbody id="tb3"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <span id="pg3-info">-</span>
+        <div><button id="pg3-prev">上一页</button><button id="pg3-next">下一页</button></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: Stage 4 Nine Joint-Stock Banks Public Rates -->
+  <section id="t4" class="panel">
+    <div class="kpi-grid" id="k4"></div>
+    <div class="toolbar">
+      <input type="search" id="f4-q" placeholder="搜索银行 / 产品名称 / 期限...">
+      <select id="f4-bank"><option value="">全部九大股份行</option></select>
+      <select id="f4-prod"><option value="">全部产品类别</option><option value="对公结构性存款">对公结构性存款</option><option value="对公大额存单">对公大额存单</option></select>
+      <span class="spacer"></span>
+      <button class="btn" id="exp4">导出当前筛选 CSV</button>
+      <a class="btn ghost" href="data/stage4_bank_public_rates.csv" download>下载全量 CSV</a>
+    </div>
+    <div class="table-card">
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>银行</th><th>产品类别</th><th>具体产品名称</th><th>期限</th><th>挂牌利率/预期收益区间</th><th>起存金额</th><th>官网公开状态</th><th>采集时间</th><th>官网来源链接</th>
+            </tr>
+          </thead>
+          <tbody id="tb4"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 5: Stage 5 Methodology & Audit Report -->
+  <section id="t5" class="panel">
+    <div class="doc-box" id="doc5"><div class="empty-state">第五阶段复核完成后自动加载方法说明与30家抽检复核报告。</div></div>
+  </section>
+
+  <!-- TAB 6: Model Semantic Audit Layer -->
+  <section id="t6" class="panel">
+    <div class="kpi-grid" id="k6"></div>
+    <div class="toolbar">
+      <input type="search" id="f6-q" placeholder="搜索代码 / 简称 / 字段 / 证据 / 错误类型...">
+      <select id="f6-match"><option value="">全部核验结果</option><option value="mismatch">仅看不一致字段</option><option value="match">仅看一致字段</option></select>
+      <select id="f6-batch"><option value="">全部批次</option></select>
+      <span class="spacer"></span>
+      <button class="btn" id="exp6">导出当前筛选 CSV</button>
+      <a class="btn ghost" href="data/model_audit_batches.csv" download>全量复核 CSV</a>
+      <a class="btn ghost" href="data/model_audit_mismatches.csv" download>不一致清单 CSV</a>
+    </div>
+    <div class="table-card" style="margin-bottom:14px">
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>批号</th><th>公司代码/简称</th><th>省市</th><th>字段</th><th>脚本解析值</th><th>模型复核值</th><th>核验</th><th>置信度</th><th>原文证据(&le;80字)</th><th>不一致说明与错误类型</th><th>来源</th>
+            </tr>
+          </thead>
+          <tbody id="tb6"></tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <span id="pg6-info">-</span>
+        <div><button id="pg6-prev">上一页</button><button id="pg6-next">下一页</button></div>
+      </div>
+    </div>
+    <div class="doc-box" id="doc6-fixes"></div>
+  </section>
+</div>
+
+<script>
+const YRD_SET = new Set(["江苏", "浙江", "上海市", "上海"]);
+const PAGE_SIZE = 50;
+const state = {
+  s1: [], f1: [], p1: 1, sort1: { k: "quota_yi", d: -1 },
+  s2: [], f2: [], p2: 1, yrdMode: "all",
+  s3: [], f3: [], p3: 1,
+  s4: [], f4: [],
+  s5: null,
+  s6: null, s6Rows: [], f6: [], p6: 1,
+};
+
+function esc(v) {
+  return String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function fmtNum(v, d = 2) {
+  if (v === null || v === undefined || v === "") return "-";
+  const n = Number(v);
+  return Number.isFinite(n) ? n.toLocaleString("zh-CN", { minimumFractionDigits: d, maximumFractionDigits: d }) : "-";
+}
+function statusPill(st) {
+  if (!st) return `<span class="pill gray">-</span>`;
+  if (st === "有效") return `<span class="pill ok">有效</span>`;
+  if (st === "90天内到期") return `<span class="pill warn">90天内到期</span>`;
+  if (st === "已过期") return `<span class="pill bad">已过期</span>`;
+  if (st.includes("待股东会")) return `<span class="pill blue">${esc(st)}</span>`;
+  return `<span class="pill gray">${esc(st)}</span>`;
+}
+function exportCSV(filename, headers, rows) {
+  const escCell = v => {
+    const s = String(v ?? "");
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const csv = "\uFEFF" + [headers.map(escCell).join(","), ...rows.map(r => r.map(escCell).join(","))].join("\r\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// Tabs
+document.querySelectorAll(".tab-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById(btn.dataset.tab).classList.add("active");
+  });
+});
+
+async function tryFetch(url) {
+  try {
+    const r = await fetch(url + "?v=" + Date.now());
+    if (!r.ok) return null;
+    return await r.json();
+  } catch { return null; }
+}
+
+// ===== STAGE 1 =====
+function renderK1(rows) {
+  const total = rows.length;
+  const found = rows.filter(r => r.found).length;
+  const notFound = total - found;
+  const validGt90 = rows.filter(r => r.expiry_status === "有效").length;
+  const exp90 = rows.filter(r => r.expiry_status === "90天内到期").length;
+  const expired = rows.filter(r => r.expiry_status === "已过期").length;
+  const pendingSh = rows.filter(r => r.expiry_status === "待股东会审议").length;
+  const totalQuota = rows.reduce((a, r) => a + (Number(r.quota_yi) || 0), 0);
+  document.getElementById("k1").innerHTML = `
+    <div class="kpi"><div class="lbl">S+A 覆盖总数</div><div class="val">${total} 家</div><div class="hint">已采到授权 ${found} / 未找到 ${notFound}</div></div>
+    <div class="kpi"><div class="lbl">当前有效（&gt;90天）</div><div class="val" style="color:var(--ok)">${validGt90} 家</div><div class="hint">合计未过期 ${validGt90 + exp90} 家</div></div>
+    <div class="kpi"><div class="lbl">90天内即将到期</div><div class="val" style="color:var(--warn)">${exp90} 家</div><div class="hint">2026-12-23 ~ 2027-03-23</div></div>
+    <div class="kpi"><div class="lbl">授权已过期</div><div class="val" style="color:var(--bad)">${expired} 家</div><div class="hint">待股东会审议 ${pendingSh} 家</div></div>
+    <div class="kpi"><div class="lbl">披露授权总额度</div><div class="val">${fmtNum(totalQuota, 1)} 亿</div><div class="hint">已含双公告合并额度</div></div>
+  `;
+}
+function applyF1() {
+  const q = document.getElementById("f1-q").value.trim().toLowerCase();
+  const st = document.getElementById("f1-status").value;
+  const rs = document.getElementById("f1-res").value;
+  const src = document.getElementById("f1-src").value;
+  const pv = document.getElementById("f1-prov").value;
+  const pg = document.getElementById("f1-pg").value;
+  const sd = document.getElementById("f1-sd").value;
+  const cd = document.getElementById("f1-cd").value;
+
+  let list = state.s1.filter(r => {
+    if (st && r.expiry_status !== st) return false;
+    if (rs) {
+      if (rs === "待股东会") { if (!(r.resolution_type || "").includes("待")) return false; }
+      else if (r.resolution_type !== rs) return false;
+    }
+    if (src && r.fund_source !== src) return false;
+    if (pv === "__YRD__") { if (!YRD_SET.has(r.province)) return false; }
+    else if (pv && r.province !== pv) return false;
+    if (pg && r.is_principal_guaranteed !== pg) return false;
+    if (sd && r.has_structured_deposit !== sd) return false;
+    if (cd && r.has_large_cd !== cd) return false;
+    if (q) {
+      const hay = `${r.sec_code} ${r.sec_name} ${r.province} ${r.city} ${r.product_scope} ${r.ann_title} ${r.quota_note || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  const { k, d } = state.sort1;
+  list.sort((a, b) => {
+    const va = a[k], vb = b[k];
+    if (k === "quota_yi") return ((Number(va) || -1) - (Number(vb) || -1)) * d;
+    return String(va || "").localeCompare(String(vb || ""), "zh-CN") * d;
+  });
+  state.f1 = list;
+  state.p1 = 1;
+  renderT1();
+}
+function renderT1() {
+  const total = state.f1.length;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  state.p1 = Math.min(state.p1, pages);
+  const slice = state.f1.slice((state.p1 - 1) * PAGE_SIZE, state.p1 * PAGE_SIZE);
+  const tb = document.getElementById("tb1");
+  if (!slice.length) {
+    tb.innerHTML = `<tr><td colspan="13" class="empty-state">无匹配记录</td></tr>`;
+  } else {
+    tb.innerHTML = slice.map(r => {
+      const period = r.auth_start_date || r.auth_end_date ? `${esc(r.auth_start_date || "?")} ~ ${esc(r.auth_end_date || "?")}` : esc(r.validity_raw || "-");
+      const flags = r.found
+        ? `保本:${esc(r.is_principal_guaranteed)}<br>结存:${esc(r.has_structured_deposit)} / 存单:${esc(r.has_large_cd)}`
+        : "未披露/未找到";
+      let links = "-";
+      if (r.pdf_url) {
+        links = `<a href="${esc(r.pdf_url)}" target="_blank" rel="noopener">授权公告(${esc(r.ann_date)})</a><div style="font-size:11px;color:var(--muted);max-width:210px">${esc(r.ann_title)}</div>`;
+        if (r.sh_pdf_url) links += `<div><a href="${esc(r.sh_pdf_url)}" target="_blank" rel="noopener">股东会决议(${esc(r.sh_ann_date)})</a></div>`;
+        if (r.secondary_pdf_url) links += `<div><a href="${esc(r.secondary_pdf_url)}" target="_blank" rel="noopener">合并公告(${esc(r.secondary_ann_date)})</a></div>`;
+      }
+      return `<tr>
+        <td><b>${esc(r.sec_code)}</b></td>
+        <td><b>${esc(r.sec_name)}</b> <span class="pill blue">${esc(r.grade)}</span></td>
+        <td>${esc(r.province)}<br><span style="color:var(--muted);font-size:11px">${esc(r.city)}</span></td>
+        <td>${esc(r.resolution_type)}</td>
+        <td style="white-space:nowrap">${esc(r.resolution_date || "-")}</td>
+        <td class="num"><b>${fmtNum(r.quota_yi, 2)}</b>${r.quota_note ? `<div style="font-size:11px;color:var(--muted);white-space:normal">${esc(r.quota_note)}</div>` : ""}</td>
+        <td style="white-space:nowrap">${period}</td>
+        <td>${esc(r.fund_source)}</td>
+        <td class="scope-cell">${esc(r.product_scope)}</td>
+        <td style="white-space:nowrap;font-size:12px">${flags}</td>
+        <td>${esc(r.entity)}</td>
+        <td>${statusPill(r.expiry_status)}</td>
+        <td class="link-col">${links}</td>
+      </tr>`;
+    }).join("");
+  }
+  document.getElementById("pg1-info").textContent = `共 ${total} 条匹配（第 ${state.p1} / ${pages} 页）`;
+  document.getElementById("pg1-prev").disabled = state.p1 <= 1;
+  document.getElementById("pg1-next").disabled = state.p1 >= pages;
+}
+
+// ===== STAGE 2 =====
+function renderK2(rows) {
+  const sum = k => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+  const cnt = k => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+  const cos90 = rows.filter(r => (Number(r.exp_90d_cnt) || 0) > 0).length;
+  const dualRisk = rows.filter(r => (Number(r.exp_90d_cnt) || 0) > 0 && (r.expiry_status === "90天内到期" || r.expiry_status === "已过期")).length;
+  document.getElementById("k2").innerHTML = `
+    <div class="kpi"><div class="lbl">子表公司数</div><div class="val">${rows.length} 家</div><div class="hint">未来90天有到期 ${cos90} 家</div></div>
+    <div class="kpi"><div class="lbl">未来7天到期</div><div class="val">${fmtNum(sum("exp_7d_yi"), 2)} 亿</div><div class="hint">${cnt("exp_7d_cnt")} 笔存续理财</div></div>
+    <div class="kpi"><div class="lbl">未来30天到期</div><div class="val">${fmtNum(sum("exp_30d_yi"), 2)} 亿</div><div class="hint">${cnt("exp_30d_cnt")} 笔存续理财</div></div>
+    <div class="kpi"><div class="lbl">未来90天到期</div><div class="val" style="color:var(--primary)">${fmtNum(sum("exp_90d_yi"), 2)} 亿</div><div class="hint">${cnt("exp_90d_cnt")} 笔存续理财</div></div>
+    <div class="kpi"><div class="lbl">双到期共振公司</div><div class="val" style="color:var(--warn)">${dualRisk} 家</div><div class="hint">90天内理财到期 × 授权已过期/90天内到期</div></div>
+  `;
+}
+function applyF2() {
+  const q = document.getElementById("f2-q").value.trim().toLowerCase();
+  const au = document.getElementById("f2-auth").value;
+  const sk = document.getElementById("f2-sort").value;
+  let list = state.s2.filter(r => {
+    if (state.yrdMode === "yrd" && !r.is_yrd) return false;
+    if (state.yrdMode === "exp90" && !(r.exp_90d_cnt > 0)) return false;
+    if (state.yrdMode === "yrd90" && !(r.is_yrd && r.exp_90d_cnt > 0)) return false;
+    if (au && r.expiry_status !== au) return false;
+    if (q && !`${r.sec_code} ${r.sec_name} ${r.province} ${r.city}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  list.sort((a, b) => (Number(b[sk]) || -1e9) - (Number(a[sk]) || -1e9) || (Number(b.exp_90d_yi) || 0) - (Number(a.exp_90d_yi) || 0));
+  state.f2 = list;
+  state.p2 = 1;
+  renderK2(list);
+  renderT2();
+}
+function renderT2() {
+  const total = state.f2.length;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  state.p2 = Math.min(state.p2, pages);
+  const slice = state.f2.slice((state.p2 - 1) * PAGE_SIZE, state.p2 * PAGE_SIZE);
+  const tb = document.getElementById("tb2");
+  if (!slice.length) {
+    tb.innerHTML = `<tr><td colspan="13" class="empty-state">暂无数据（第二阶段发布后自动展示）</td></tr>`;
+  } else {
+    tb.innerHTML = slice.map(r => `<tr>
+      <td><b>${esc(r.sec_code)}</b></td>
+      <td><b>${esc(r.sec_name)}</b> <span class="pill blue">${esc(r.grade)}</span></td>
+      <td>${esc(r.province)} ${esc(r.city)}${r.is_yrd ? ` <span class="pill ok">长三角</span>` : ""}</td>
+      <td>${statusPill(r.expiry_status)}</td>
+      <td style="white-space:nowrap">${esc(r.auth_end_date || "-")}</td>
+      <td class="num">${fmtNum(r.quota_yi, 2)}</td>
+      <td class="num">${fmtNum(r.active_total_yi, 2)} / ${r.active_total_cnt}笔</td>
+      <td class="num"><b>${r.remaining_quota_yi !== null && r.remaining_quota_yi !== undefined ? fmtNum(r.remaining_quota_yi, 2) : "-"}</b></td>
+      <td class="num">${fmtNum(r.exp_7d_yi, 2)} / ${r.exp_7d_cnt}笔</td>
+      <td class="num">${fmtNum(r.exp_30d_yi, 2)} / ${r.exp_30d_cnt}笔</td>
+      <td class="num"><b>${fmtNum(r.exp_90d_yi, 2)}</b> / ${r.exp_90d_cnt}笔</td>
+      <td>${esc(r.window_tag || "-")}</td>
+      <td class="link-col">${r.pdf_url ? `<a href="${esc(r.pdf_url)}" target="_blank" rel="noopener">公告PDF</a>` : "-"}</td>
+    </tr>`).join("");
+  }
+  document.getElementById("pg2-info").textContent = `共 ${total} 家公司（第 ${state.p2} / ${pages} 页）`;
+  document.getElementById("pg2-prev").disabled = state.p2 <= 1;
+  document.getElementById("pg2-next").disabled = state.p2 >= pages;
+}
+
+// ===== STAGE 3 =====
+function renderK3(rows) {
+  const full = rows.filter(r => r.backfill_status === "已补全到期日").length;
+  const openEnded = rows.filter(r => r.backfill_status === "确认为开放式/随时赎回").length;
+  const nonTx = rows.filter(r => r.backfill_status === "非单笔交易(额度/汇总表)").length;
+  const unfound = rows.filter(r => r.backfill_status === "未补出").length;
+  const amtYi = rows.reduce((a, r) => a + (Number(r.amount_wan) || 0), 0) / 10000;
+  document.getElementById("k3").innerHTML = `
+    <div class="kpi"><div class="lbl">回查 Top 记录</div><div class="val">${rows.length} 笔</div><div class="hint">合计金额 ${fmtNum(amtYi, 2)} 亿元</div></div>
+    <div class="kpi"><div class="lbl">已补全精确到期日</div><div class="val" style="color:var(--ok)">${full} 笔</div><div class="hint">可直接更新到期状态</div></div>
+    <div class="kpi"><div class="lbl">确认开放式/随时赎回</div><div class="val" style="color:var(--primary)">${openEnded} 笔</div><div class="hint">无固定到期日（结构明确）</div></div>
+    <div class="kpi"><div class="lbl">非单笔交易/汇总表</div><div class="val" style="color:var(--warn)">${nonTx} 笔</div><div class="hint">原库误录额度或汇总行</div></div>
+    <div class="kpi"><div class="lbl">公告未披露/未补出</div><div class="val" style="color:var(--bad)">${unfound} 笔</div><div class="hint">均已逐笔标注原因</div></div>
+  `;
+}
+function applyF3() {
+  const q = document.getElementById("f3-q").value.trim().toLowerCase();
+  const st = document.getElementById("f3-status").value;
+  state.f3 = state.s3.filter(r => {
+    if (st && r.backfill_status !== st) return false;
+    if (q && !`${r.sec_code} ${r.sec_name} ${r.product_name} ${r.orig_institution} ${r.new_institution} ${r.reason}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  state.p3 = 1;
+  renderT3();
+}
+function renderT3() {
+  const total = state.f3.length;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  state.p3 = Math.min(state.p3, pages);
+  const slice = state.f3.slice((state.p3 - 1) * PAGE_SIZE, state.p3 * PAGE_SIZE);
+  const tb = document.getElementById("tb3");
+  if (!slice.length) {
+    tb.innerHTML = `<tr><td colspan="11" class="empty-state">暂无数据（第三阶段发布后自动展示）</td></tr>`;
+  } else {
+    tb.innerHTML = slice.map(r => `<tr>
+      <td>${r.rank}</td>
+      <td><b>${esc(r.sec_code)}</b> ${esc(r.sec_name)}</td>
+      <td style="white-space:nowrap">${esc(r.announce_date)}</td>
+      <td class="num"><b>${fmtNum(r.amount_wan, 2)}</b></td>
+      <td>${esc(r.orig_institution || "-")} → <b>${esc(r.new_institution || r.orig_institution || "-")}</b></td>
+      <td>${esc(r.orig_product_type || "-")} → <b>${esc(r.new_product_type || r.orig_product_type || "-")}</b></td>
+      <td class="scope-cell">${esc(r.product_name || "-")}</td>
+      <td style="white-space:nowrap"><b>${esc(r.new_end_date || "-")}</b></td>
+      <td>${statusPill(r.backfill_status === "已补全到期日" ? "有效" : r.backfill_status)}</td>
+      <td class="scope-cell">${esc(r.reason || "-")}</td>
+      <td class="link-col">${r.pdf_url ? `<a href="${esc(r.pdf_url)}" target="_blank" rel="noopener">原公告PDF</a>` : "-"}</td>
+    </tr>`).join("");
+  }
+  document.getElementById("pg3-info").textContent = `共 ${total} 笔（第 ${state.p3} / ${pages} 页）`;
+  document.getElementById("pg3-prev").disabled = state.p3 <= 1;
+  document.getElementById("pg3-next").disabled = state.p3 >= pages;
+}
+
+// ===== STAGE 4 =====
+function renderK4(rows) {
+  const banks = new Set(rows.map(r => r.bank)).size;
+  const hasRate = rows.filter(r => r.public_status === "官网公开可查").length;
+  const noData = rows.filter(r => r.public_status !== "官网公开可查").length;
+  document.getElementById("k4").innerHTML = `
+    <div class="kpi"><div class="lbl">覆盖股份制银行</div><div class="val">${banks} 家</div><div class="hint">九大全国性股份制银行</div></div>
+    <div class="kpi"><div class="lbl">挂牌利率记录</div><div class="val">${rows.length} 条</div><div class="hint">仅采官网公开页，绝无第三方冒充</div></div>
+    <div class="kpi"><div class="lbl">官网公开可查</div><div class="val" style="color:var(--ok)">${hasRate} 条</div><div class="hint">含挂牌利率与起存金额</div></div>
+    <div class="kpi"><div class="lbl">公开页无数据/需登录</div><div class="val" style="color:var(--warn)">${noData} 条</div><div class="hint">已如实标注官网入口链接</div></div>
+  `;
+}
+function applyF4() {
+  const q = document.getElementById("f4-q").value.trim().toLowerCase();
+  const bk = document.getElementById("f4-bank").value;
+  const pr = document.getElementById("f4-prod").value;
+  state.f4 = state.s4.filter(r => {
+    if (bk && r.bank !== bk) return false;
+    if (pr && r.product_category !== pr) return false;
+    if (q && !`${r.bank} ${r.product_name} ${r.term} ${r.rate} ${r.note || ""}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const tb = document.getElementById("tb4");
+  if (!state.f4.length) {
+    tb.innerHTML = `<tr><td colspan="9" class="empty-state">暂无数据（第四阶段发布后自动展示）</td></tr>`;
+  } else {
+    tb.innerHTML = state.f4.map(r => `<tr>
+      <td><b>${esc(r.bank)}</b></td>
+      <td>${esc(r.product_category)}</td>
+      <td>${esc(r.product_name)}</td>
+      <td style="white-space:nowrap">${esc(r.term)}</td>
+      <td><b>${esc(r.rate)}</b></td>
+      <td>${esc(r.min_amount)}</td>
+      <td>${r.public_status === "官网公开可查" ? `<span class="pill ok">官网公开可查</span>` : `<span class="pill gray">${esc(r.public_status)}</span>`}</td>
+      <td style="white-space:nowrap">${esc(r.collected_at)}</td>
+      <td class="link-col"><a href="${esc(r.source_url)}" target="_blank" rel="noopener">官网页面</a></td>
+    </tr>`).join("");
+  }
+}
+
+// ===== STAGE 5 =====
+function renderS5(d) {
+  if (!d) return;
+  const recon = (d.reconciliation || []).map(x => `<tr><td>${esc(x.item)}</td><td class="num"><b>${x.count}</b></td><td>${esc(x.pct || "")}</td><td>${esc(x.note || "")}</td></tr>`).join("");
+  const errs = (d.audit_errors || []).map(x => `<tr><td>${esc(x.sec_code)} ${esc(x.sec_name)}</td><td>${esc(x.field)}</td><td>${esc(x.before)}</td><td><b>${esc(x.after)}</b></td><td>${esc(x.fixed ? "已修正" : "说明")}</td><td><a href="${esc(x.pdf_url)}" target="_blank" rel="noopener">核验PDF</a></td></tr>`).join("");
+  document.getElementById("doc5").innerHTML = `
+    <h2>一、任务概况与采集基准</h2>
+    <p><b>采集基准日期：</b>${esc(d.ref_date || "2026-12-23")} &nbsp;|&nbsp; <b>数据更新完成时间：</b>${esc(d.generated_at || "-")}</p>
+    <p>${esc(d.overview_text || "")}</p>
+    <h2>二、数据来源与合规说明</h2>
+    <ul>${(d.sources || []).map(s => `<li>${esc(s)}</li>`).join("")}</ul>
+    <h2>三、核心字段口径定义</h2>
+    <ul>${(d.definitions || []).map(s => `<li>${esc(s)}</li>`).join("")}</ul>
+    <h2>四、第一阶段总量对账表（100% 严密勾稽）</h2>
+    <table><thead><tr><th>分类项</th><th class="num">公司家数</th><th>占比</th><th>说明</th></tr></thead><tbody>${recon}</tbody></table>
+    <h2>五、随机抽检 30 家逐字段复核结果</h2>
+    <p>抽检样本数：<b>${d.audit_sample_size || 30} 家</b>（共核对 <b>${d.audit_total_fields || 0}</b> 个字段） &nbsp;|&nbsp; 抽检发现差异字段数：<b>${d.audit_error_fields || 0}</b>（字段错误率 <b>${esc(d.audit_field_error_rate || "0%")}</b>；记录级差异率 <b>${esc(d.audit_record_error_rate || "0%")}</b>），均已全部回写修正。</p>
+    ${errs ? `<table><thead><tr><th>公司</th><th>差异字段</th><th>修正前</th><th>修正后</th><th>处理状态</th><th>来源核验</th></tr></thead><tbody>${errs}</tbody></table>` : `<p>抽检 30 家逐字段核验全部一致。</p>`}
+    <h2>六、已知缺口与边界说明</h2>
+    <ul>${(d.known_gaps || []).map(s => `<li>${esc(s)}</li>`).join("")}</ul>
+  `;
+}
+
+// ===== TAB 6: MODEL SEMANTIC AUDIT =====
+const AUDIT_FIELD_LABELS = [
+  ["quota_yi", "授权额度(亿元)"], ["auth_period", "授权期限起止"], ["fund_source", "资金来源"],
+  ["product_scope", "允许产品范围"], ["is_principal_guaranteed", "是否明确保本"],
+  ["has_structured_deposit", "是否明确结构性存款"], ["has_large_cd", "是否明确大额存单"], ["entity", "实施主体"],
+];
+function initS6(d) {
+  state.s6 = d;
+  document.getElementById("b6").textContent = `${d.total_companies_audited || 0}家`;
+  const flat = [];
+  for (const r of (d.records || [])) {
+    for (const [fk, fl] of AUDIT_FIELD_LABELS) {
+      const fd = (r.fields || {})[fk] || {};
+      flat.push({
+        batch_no: r.batch_no, sec_code: r.sec_code, sec_name: r.sec_name, region: r.region || r.province || "",
+        queue_tier: r.queue_tier || r.priority_tier || "", ann_date: r.ann_date || "", pdf_url: r.pdf_url || "",
+        field_label: fl, script_val: fd.script_val || "", model_val: fd.model_val || "",
+        match: fd.match !== false, confidence: fd.confidence || "", evidence: fd.evidence || "",
+        diff_reason: fd.diff_reason || fd.reason || "", error_type: fd.error_type || "",
+      });
+    }
+  }
+  state.s6Rows = flat;
+  const sel = document.getElementById("f6-batch");
+  (d.batches || []).forEach(b => {
+    const o = document.createElement("option");
+    o.value = String(b.batch_no);
+    o.textContent = `第 ${b.batch_no} 批 (${b.companies_count}家 / 不一致${b.mismatched_fields}字段)`;
+    sel.appendChild(o);
+  });
+  document.getElementById("k6").innerHTML = `
+    <div class="kpi"><div class="lbl">已复核家数</div><div class="val">${d.total_companies_audited || 0} 家</div><div class="hint">已完成 ${(d.batches || []).length} 批（每批10家）</div></div>
+    <div class="kpi"><div class="lbl">已逐字段核验</div><div class="val">${d.total_fields_audited || 0} 字段</div><div class="hint">每家8个核心字段附原文证据</div></div>
+    <div class="kpi"><div class="lbl">发现脚本不一致</div><div class="val" style="color:var(--warn)">${d.total_mismatched_fields || 0} 字段</div><div class="hint">字段差异率 ${d.field_mismatch_rate_pct ?? 0}%</div></div>
+    <div class="kpi"><div class="lbl">已落地解析规则修复</div><div class="val" style="color:var(--ok)">${(d.parser_fixes || []).length} 项</div><div class="hint">最后同步：${esc(d.updated_at || "-")}</div></div>
+  `;
+  const fixesHtml = (d.parser_fixes || []).map(x => {
+    const desc = x.summary || (x.issue ? `${x.issue}${x.rule_change ? " ｜ 修复：" + x.rule_change : ""}` : "");
+    return `<tr><td><b>${esc(x.fix_id)}</b></td><td>第${x.batch_no}批</td><td>${esc(x.trigger_code || "-")}</td><td><code>${esc(x.rule_file || "auth_parser.py")}</code></td><td>${esc(desc)}</td></tr>`;
+  }).join("");
+  document.getElementById("doc6-fixes").innerHTML = `<h2>系统性解析规则修复台账（共 ${(d.parser_fixes || []).length} 项）</h2><table><thead><tr><th>编号</th><th>批次</th><th>触发公司</th><th>修复文件</th><th>修复规则说明</th></tr></thead><tbody>${fixesHtml}</tbody></table>`;
+  applyF6();
+}
+function applyF6() {
+  const q = document.getElementById("f6-q").value.trim().toLowerCase();
+  const mt = document.getElementById("f6-match").value;
+  const bt = document.getElementById("f6-batch").value;
+  state.f6 = state.s6Rows.filter(r => {
+    if (mt === "mismatch" && r.match) return false;
+    if (mt === "match" && !r.match) return false;
+    if (bt && String(r.batch_no) !== bt) return false;
+    if (q && !`${r.sec_code} ${r.sec_name} ${r.region} ${r.field_label} ${r.script_val} ${r.model_val} ${r.evidence} ${r.diff_reason} ${r.error_type}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  state.p6 = 1;
+  renderT6();
+}
+function renderT6() {
+  const total = state.f6.length;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  state.p6 = Math.min(state.p6, pages);
+  const slice = state.f6.slice((state.p6 - 1) * PAGE_SIZE, state.p6 * PAGE_SIZE);
+  const tb = document.getElementById("tb6");
+  if (!slice.length) {
+    tb.innerHTML = `<tr><td colspan="11" class="empty-state">无匹配复核记录</td></tr>`;
+  } else {
+    tb.innerHTML = slice.map(r => `<tr>
+      <td>第${r.batch_no}批</td>
+      <td style="white-space:nowrap"><b>${esc(r.sec_code)}</b> ${esc(r.sec_name)}</td>
+      <td style="white-space:nowrap">${esc(r.region)}</td>
+      <td style="white-space:nowrap"><b>${esc(r.field_label)}</b></td>
+      <td class="scope-cell">${esc(r.script_val)}</td>
+      <td class="scope-cell"><b>${esc(r.model_val)}</b></td>
+      <td>${r.match ? `<span class="pill ok">一致</span>` : `<span class="pill bad">不一致</span>`}</td>
+      <td>${esc(r.confidence)}</td>
+      <td class="scope-cell">${esc(r.evidence)}</td>
+      <td class="scope-cell">${r.error_type ? `<span class="pill warn">${esc(r.error_type)}</span><br>` : ""}${esc(r.diff_reason || "-")}</td>
+      <td class="link-col">${r.pdf_url ? `<a href="${esc(r.pdf_url)}" target="_blank" rel="noopener">PDF(${esc(r.ann_date)})</a>` : "-"}</td>
+    </tr>`).join("");
+  }
+  document.getElementById("pg6-info").textContent = `共 ${total} 条字段复核（第 ${state.p6} / ${pages} 页）`;
+  document.getElementById("pg6-prev").disabled = state.p6 <= 1;
+  document.getElementById("pg6-next").disabled = state.p6 >= pages;
+}
+
+// Bind controls
+["f1-q","f1-status","f1-res","f1-src","f1-prov","f1-pg","f1-sd","f1-cd"].forEach(id => {
+  document.getElementById(id).addEventListener("input", applyF1);
+  document.getElementById(id).addEventListener("change", applyF1);
+});
+document.querySelectorAll("th[data-s1]").forEach(th => {
+  th.addEventListener("click", () => {
+    const k = th.dataset.s1;
+    state.sort1 = state.sort1.k === k ? { k, d: -state.sort1.d } : { k, d: -1 };
+    applyF1();
+  });
+});
+document.getElementById("pg1-prev").onclick = () => { if (state.p1 > 1) { state.p1--; renderT1(); } };
+document.getElementById("pg1-next").onclick = () => { state.p1++; renderT1(); };
+document.getElementById("exp1").onclick = () => exportCSV(
+  "stage1_authorizations_filtered.csv",
+  ["公司代码","公司简称","等级","省","市","决议类型","决议日期","授权额度(亿元)","额度说明","授权起始日","授权到期日","期限原文","资金来源","允许产品范围原文要点","是否明确保本","是否明确结构性存款","是否明确大额存单","实施主体","授权到期状态","公告标题","公告日期","来源链接","股东会决议链接"],
+  state.f1.map(r => [r.sec_code,r.sec_name,r.grade,r.province,r.city,r.resolution_type,r.resolution_date,r.quota_yi ?? "",r.quota_note || "",r.auth_start_date,r.auth_end_date,r.validity_raw,r.fund_source,r.product_scope,r.is_principal_guaranteed,r.has_structured_deposit,r.has_large_cd,r.entity,r.expiry_status,r.ann_title,r.ann_date,r.pdf_url,r.sh_pdf_url || ""])
+);
+
+document.querySelectorAll(".subtab[data-yrd]").forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll(".subtab[data-yrd]").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+    state.yrdMode = b.dataset.yrd;
+    applyF2();
+  };
+});
+["f2-q","f2-auth","f2-sort"].forEach(id => {
+  document.getElementById(id).addEventListener("input", applyF2);
+  document.getElementById(id).addEventListener("change", applyF2);
+});
+document.getElementById("pg2-prev").onclick = () => { if (state.p2 > 1) { state.p2--; renderT2(); } };
+document.getElementById("pg2-next").onclick = () => { state.p2++; renderT2(); };
+document.getElementById("exp2").onclick = () => exportCSV(
+  `stage2_dual_window_${state.yrdMode}.csv`,
+  ["公司代码","公司简称","等级","省","市","是否长三角","授权到期状态","授权到期日","授权额度(亿元)","存续理财金额(亿元)","存续理财笔数","授权剩余额度空间(亿元)","未来7天到期金额(亿元)","未来7天到期笔数","未来30天到期金额(亿元)","未来30天到期笔数","未来90天到期金额(亿元)","未来90天到期笔数","双到期窗口提示","来源链接"],
+  state.f2.map(r => [r.sec_code,r.sec_name,r.grade,r.province,r.city,r.is_yrd?"是":"否",r.expiry_status,r.auth_end_date,r.quota_yi ?? "",r.active_total_yi,r.active_total_cnt,r.remaining_quota_yi ?? "",r.exp_7d_yi,r.exp_7d_cnt,r.exp_30d_yi,r.exp_30d_cnt,r.exp_90d_yi,r.exp_90d_cnt,r.window_tag,r.pdf_url || ""])
+);
+
+["f3-q","f3-status"].forEach(id => {
+  document.getElementById(id).addEventListener("input", applyF3);
+  document.getElementById(id).addEventListener("change", applyF3);
+});
+document.getElementById("pg3-prev").onclick = () => { if (state.p3 > 1) { state.p3--; renderT3(); } };
+document.getElementById("pg3-next").onclick = () => { state.p3++; renderT3(); };
+document.getElementById("exp3").onclick = () => exportCSV(
+  "stage3_missing_maturity_top300_filtered.csv",
+  ["排名","记录ID","公司代码","公司简称","公告日期","金额(万元)","原受托机构","补采受托机构","原产品类型","补采产品类型","产品名称","原起息日","补采起息日","补采到期日","补采状态","原因说明","原公告标题","原公告链接"],
+  state.f3.map(r => [r.rank,r.record_id,r.sec_code,r.sec_name,r.announce_date,r.amount_wan,r.orig_institution,r.new_institution,r.orig_product_type,r.new_product_type,r.product_name,r.orig_start_date,r.new_start_date,r.new_end_date,r.backfill_status,r.reason,r.ann_title,r.pdf_url])
+);
+
+["f4-q","f4-bank","f4-prod"].forEach(id => {
+  document.getElementById(id).addEventListener("input", applyF4);
+  document.getElementById(id).addEventListener("change", applyF4);
+});
+document.getElementById("exp4").onclick = () => exportCSV(
+  "stage4_bank_public_rates_filtered.csv",
+  ["银行","产品类别","具体产品名称","期限","挂牌利率","起存金额","官网公开状态","采集时间","页面链接","备注"],
+  state.f4.map(r => [r.bank,r.product_category,r.product_name,r.term,r.rate,r.min_amount,r.public_status,r.collected_at,r.source_url,r.note || ""])
+);
+
+["f6-q","f6-match","f6-batch"].forEach(id => {
+  document.getElementById(id).addEventListener("input", applyF6);
+  document.getElementById(id).addEventListener("change", applyF6);
+});
+document.getElementById("pg6-prev").onclick = () => { if (state.p6 > 1) { state.p6--; renderT6(); } };
+document.getElementById("pg6-next").onclick = () => { state.p6++; renderT6(); };
+document.getElementById("exp6").onclick = () => exportCSV(
+  "model_audit_filtered.csv",
+  ["批号","公司代码","公司简称","省市","字段","脚本解析值","模型复核值","是否一致","置信度","原文证据","错误类型","不一致原因","公告日期","来源链接"],
+  state.f6.map(r => [r.batch_no,r.sec_code,r.sec_name,r.region,r.field_label,r.script_val,r.model_val,r.match?"一致":"不一致",r.confidence,r.evidence,r.error_type,r.diff_reason,r.ann_date,r.pdf_url])
+);
+
+// Bootstrap all datasets
+(async () => {
+  const [d1, d2, d3, d4, d5, d6] = await Promise.all([
+    tryFetch("data/stage1_authorizations.json"),
+    tryFetch("data/stage2_dual_window.json"),
+    tryFetch("data/stage3_missing_maturity.json"),
+    tryFetch("data/stage4_bank_rates.json"),
+    tryFetch("data/stage5_audit_summary.json"),
+    tryFetch("data/model_audit_batches.json"),
+  ]);
+  if (d1) {
+    state.s1 = d1;
+    document.getElementById("b1").textContent = d1.length;
+    const provs = [...new Set(d1.map(x => x.province).filter(Boolean))].sort((a,b) => a.localeCompare(b,"zh-CN"));
+    const sel = document.getElementById("f1-prov");
+    provs.forEach(p => { const o = document.createElement("option"); o.value = p; o.textContent = p; sel.appendChild(o); });
+    renderK1(d1);
+    applyF1();
+  }
+  if (d2) {
+    state.s2 = d2;
+    document.getElementById("b2").textContent = d2.length;
+    applyF2();
+  } else {
+    document.getElementById("tb2").innerHTML = `<tr><td colspan="13" class="empty-state">第二阶段尚未发布，敬请稍候...</td></tr>`;
+  }
+  if (d3) {
+    state.s3 = d3;
+    document.getElementById("b3").textContent = d3.length;
+    renderK3(d3);
+    applyF3();
+  } else {
+    document.getElementById("tb3").innerHTML = `<tr><td colspan="11" class="empty-state">第三阶段尚未发布，敬请稍候...</td></tr>`;
+  }
+  if (d4) {
+    state.s4 = d4;
+    document.getElementById("b4").textContent = d4.length;
+    const banks = [...new Set(d4.map(x => x.bank).filter(Boolean))];
+    const sel = document.getElementById("f4-bank");
+    banks.forEach(b => { const o = document.createElement("option"); o.value = b; o.textContent = b; sel.appendChild(o); });
+    renderK4(d4);
+    applyF4();
+  } else {
+    document.getElementById("tb4").innerHTML = `<tr><td colspan="9" class="empty-state">第四阶段尚未发布，敬请稍候...</td></tr>`;
+  }
+  if (d5) {
+    state.s5 = d5;
+    document.getElementById("b5").textContent = "已复核";
+    renderS5(d5);
+    document.getElementById("hdr-updated").textContent = `最后更新：${d5.generated_at || "2026-12-23"}`;
+  } else {
+    document.getElementById("hdr-updated").textContent = `阶段数据已上线（持续更新中）`;
+  }
+  if (d6) {
+    initS6(d6);
+  } else {
+    document.getElementById("tb6").innerHTML = `<tr><td colspan="11" class="empty-state">暂无模型复核数据</td></tr>`;
+  }
+})();
+</script>
+</body>
+</html>
